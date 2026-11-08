@@ -169,6 +169,12 @@ pub struct FormUi<'a> {
     pub steady_tabs: bool,
 }
 
+/// Where the page a `tabs` shows is kept: by its place in the file, not the `Ui` it's drawn in,
+/// which changes when the log opens beside the form (the form moves into a panel).
+fn page_key(tabs: &NodeRef) -> egui::Id {
+    egui::Id::new(("tabs page", &tabs.path))
+}
+
 /// The Browse button's width.
 const BROWSE_W: f32 = 76.0;
 
@@ -671,7 +677,7 @@ impl<'a> FormUi<'a> {
                 if shown.is_empty() {
                     return;
                 }
-                let id = ui.id().with(("tabs", &node.path));
+                let id = page_key(node);
                 let mut sel = ui.data_mut(|d| *d.get_persisted_mut_or_default::<usize>(id));
                 if sel >= shown.len() {
                     sel = 0;
@@ -2108,6 +2114,91 @@ mod tests {
         assert!((steady_tall - tall).abs() < 0.5, "{steady_tall} {tall}");
         // Measuring the unseen page leaves nothing behind as drawn.
         assert!(!drew_b);
+    }
+
+    #[test]
+    fn the_chosen_page_stays_when_the_form_moves_into_a_panel() {
+        // The log opening beside the form puts the form in a panel: another `Ui`.
+        let (form, live) = evaluated_form(
+            r#"tool "T" format=2
+            window {
+                pages {
+                    page "A" { text "a" label="A"; }
+                    page "Bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" { text "b" label="B"; }
+                }
+            }"#,
+            true,
+        );
+        let path = |id: &str| form.config().control(id).expect(id).node.path.clone();
+        let (a, b) = (path("a"), path("b"));
+        let (env, refreshing) = (BTreeMap::new(), BTreeSet::new());
+        let ctx = context();
+        // One frame with these events, the form in a panel or not; what it drew.
+        let run = |events: Vec<egui::Event>, in_panel: bool| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut rects = Vec::new();
+            let mut output = ctx.run_ui(raw, |ui| {
+                let draw = |ui: &mut Ui| {
+                    let mut f = FormUi::new(FormCx {
+                        form: &form,
+                        live: &live,
+                        env: &env,
+                        refreshing: &refreshing,
+                        loaded: true,
+                        locked: false,
+                        blocked: None,
+                        pick: false,
+                        selected: None,
+                        numbers: None,
+                    });
+                    f.show(ui);
+                    f.rects
+                };
+                rects = if in_panel {
+                    egui::Panel::left(egui::Id::new("form-panel"))
+                        .show(ui, draw)
+                        .inner
+                } else {
+                    draw(ui)
+                };
+            });
+            output.textures_delta.clear();
+            rects
+        };
+        let drew = |rects: &[(NodePath, egui::Rect)], p: &NodePath| {
+            rects.iter().find(|(q, _)| q == p).map(|r| r.1)
+        };
+        // Click the second tab: well past the first one's short title, on the tabs' first line.
+        let first = run(Vec::new(), false);
+        let left = drew(&first, &a).expect("a drawn").left();
+        let top = first
+            .iter()
+            .map(|(_, r)| r.top())
+            .fold(f32::INFINITY, f32::min);
+        let at = egui::pos2(left + 120.0, top + 6.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(vec![egui::Event::PointerMoved(at)], false);
+        run(vec![button(true)], false);
+        run(vec![button(false)], false);
+        let chosen = run(Vec::new(), false);
+        assert!(drew(&chosen, &b).is_some() && drew(&chosen, &a).is_none());
+        // In the panel, and back out of it: still the second page.
+        let in_panel = run(Vec::new(), true);
+        assert!(drew(&in_panel, &b).is_some() && drew(&in_panel, &a).is_none());
+        let back = run(Vec::new(), false);
+        assert!(drew(&back, &b).is_some());
     }
 
     #[test]
