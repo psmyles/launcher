@@ -163,6 +163,10 @@ pub struct FormUi<'a> {
     pub table_fill: Option<f32>,
     /// The height the first table's rows took this frame (none drawn: None).
     pub table_used: Option<f32>,
+    /// Tab pages take the room of the tallest (the window fits its content): switching pages
+    /// doesn't resize the window, so the tabs stay where they are. Off where the window's height
+    /// isn't the content's, which the first table fills instead.
+    pub steady_tabs: bool,
 }
 
 /// The Browse button's width.
@@ -196,6 +200,7 @@ impl<'a> FormUi<'a> {
             table_buttons: Vec::new(),
             table_fill: None,
             table_used: None,
+            steady_tabs: false,
         }
     }
 
@@ -468,6 +473,55 @@ impl<'a> FormUi<'a> {
         }
     }
 
+    /// Where the tallest of the pages other than `sel` would end (screen y), laid out unseen from
+    /// the top of `area`. What they reach counts toward the natural width, so the widest page sets
+    /// it; anything else they leave (rects, table buttons, the first table's height) is forgotten.
+    fn lowest_page_bottom(
+        &mut self,
+        ui: &mut Ui,
+        area: egui::Rect,
+        pages: &[&Tab],
+        sel: usize,
+    ) -> f32 {
+        let kept = (
+            self.events.len(),
+            self.rects.len(),
+            self.table_buttons.len(),
+            self.table_used,
+        );
+        let mut bottom = area.top();
+        for (k, page) in pages.iter().enumerate() {
+            if k == sel {
+                continue;
+            }
+            // Invisible is disabled too: nothing in it can be clicked or keep the focus. But it
+            // lies under the page that shows, and egui would still hover it, and show why it's
+            // disabled with the pointer over it. Clipped to a point far from it, it's out of the
+            // hit test (hover); on a layer of its own, no area, egui never finds the pointer over
+            // it (disabled tooltips).
+            let layer = egui::LayerId::new(ui.layer_id().order, ui.id().with("unseen pages"));
+            let mut unseen = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(area)
+                    .layout(*ui.layout())
+                    .layer_id(layer)
+                    .id_salt(("unseen page", &page.node.path))
+                    .invisible(),
+            );
+            unseen.set_clip_rect(egui::Rect::from_min_size(
+                area.min - Vec2::splat(1e5),
+                Vec2::ZERO,
+            ));
+            self.items(&mut unseen, &page.items);
+            bottom = bottom.max(unseen.min_rect().bottom());
+        }
+        self.events.truncate(kept.0);
+        self.rects.truncate(kept.1);
+        self.table_buttons.truncate(kept.2);
+        self.table_used = kept.3;
+        bottom
+    }
+
     fn item(&mut self, ui: &mut Ui, it: &Item) {
         // A hidden item takes no room, not even the gap egui leaves after anything drawn: seven
         // hidden fields at the top of a window would push the rest down by seven gaps.
@@ -632,7 +686,13 @@ impl<'a> FormUi<'a> {
                 });
                 ui.data_mut(|d| d.insert_persisted(id, sel));
                 ui.separator();
+                let area = ui.available_rect_before_wrap();
                 self.items(ui, &shown[sel].items);
+                if self.steady_tabs && shown.len() > 1 {
+                    // Not `add_space`: that would count the gap after the page's last item too.
+                    let bottom = self.lowest_page_bottom(ui, area, &shown, sel);
+                    ui.expand_to_include_y(bottom);
+                }
             }
             Item::Columns { columns, .. } => {
                 let n = columns.len().max(1);
@@ -1995,6 +2055,118 @@ mod tests {
         assert_eq!(table_height(&ctx, &form, &live, Some(640.0)), 640.0);
         // A short one: they scroll in less than they need.
         assert_eq!(table_height(&ctx, &form, &live, Some(60.0)), 60.0);
+    }
+
+    #[test]
+    fn steady_tabs_give_every_page_the_room_of_the_tallest() {
+        // How tall the form is with its first page showing, and whether field "b" was drawn.
+        let draw = |src: &str, steady: bool| {
+            let (form, live) = evaluated_form(src, true);
+            let b = form.config().control("b").expect("b").node.path.clone();
+            let (env, refreshing) = (BTreeMap::new(), BTreeSet::new());
+            frame(&context(), egui::pos2(700.0, 500.0), |ui| {
+                let top = ui.cursor().top();
+                let mut f = FormUi::new(FormCx {
+                    form: &form,
+                    live: &live,
+                    env: &env,
+                    refreshing: &refreshing,
+                    loaded: true,
+                    locked: false,
+                    blocked: None,
+                    pick: false,
+                    selected: None,
+                    numbers: None,
+                });
+                f.steady_tabs = steady;
+                f.show(ui);
+                let drew_b = f.rects.iter().any(|(p, _)| *p == b);
+                (ui.cursor().top() - top, drew_b)
+            })
+        };
+        let short_first = r#"tool "T" format=2
+            window {
+                pages {
+                    page "Short" { text "a" label="A"; }
+                    page "Tall" { text "b" label="B"; text "c" label="C"; text "d" label="D"; }
+                }
+            }"#;
+        let tall_first = r#"tool "T" format=2
+            window {
+                pages {
+                    page "Tall" { text "b" label="B"; text "c" label="C"; text "d" label="D"; }
+                    page "Short" { text "a" label="A"; }
+                }
+            }"#;
+        let (short, _) = draw(short_first, false);
+        let (tall, _) = draw(tall_first, false);
+        assert!(short < tall, "{short} {tall}");
+        // Steady: the short page shows with the tall one's room, and the tall one is as it was.
+        let (steady_short, drew_b) = draw(short_first, true);
+        let (steady_tall, _) = draw(tall_first, true);
+        assert!((steady_short - tall).abs() < 0.5, "{steady_short} {tall}");
+        assert!((steady_tall - tall).abs() < 0.5, "{steady_tall} {tall}");
+        // Measuring the unseen page leaves nothing behind as drawn.
+        assert!(!drew_b);
+    }
+
+    #[test]
+    fn an_unseen_page_shows_no_tooltips() {
+        // Whether a tooltip shows with the pointer resting at `at`, with the first page showing.
+        let tooltip_at = |src: &str, at: egui::Pos2| {
+            let (form, live) = evaluated_form(src, true);
+            let (env, refreshing) = (BTreeMap::new(), BTreeSet::new());
+            let ctx = context();
+            ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+            let mut rects = Vec::new();
+            for _ in 0..4 {
+                rects = frame(&ctx, at, |ui| {
+                    let mut f = FormUi::new(FormCx {
+                        form: &form,
+                        live: &live,
+                        env: &env,
+                        refreshing: &refreshing,
+                        loaded: true,
+                        locked: false,
+                        blocked: None,
+                        pick: false,
+                        selected: None,
+                        numbers: None,
+                    });
+                    f.steady_tabs = true;
+                    f.show(ui);
+                    f.rects
+                });
+            }
+            let shown = ctx.memory(|m| {
+                m.areas()
+                    .visible_layer_ids()
+                    .iter()
+                    .any(|l| l.order == egui::Order::Tooltip)
+            });
+            let b = form.config().control("b").map(|c| c.node.path.clone());
+            let b_rect = rects
+                .iter()
+                .find(|(p, _)| Some(p) == b.as_ref())
+                .map(|r| r.1);
+            (shown, b_rect)
+        };
+        let off = r#"text "b" label="B" enable-if="false" disabled-help="Not now""#;
+        let off_first = format!(
+            r#"tool "T" format=2
+            window {{ pages {{ page "Off" {{ {off}; }}; page "On" {{ text "a" label="A"; }} }} }}"#
+        );
+        let off_second = format!(
+            r#"tool "T" format=2
+            window {{ pages {{ page "On" {{ text "a" label="A"; }}; page "Off" {{ {off}; }} }} }}"#
+        );
+        // Where the disabled field is, on the page that shows it.
+        let (_, b) = tooltip_at(&off_first, egui::pos2(-10.0, -10.0));
+        let b = b.expect("b drawn");
+        let at = egui::pos2(b.right() - 10.0, b.center().y);
+        // Seen, it says why it's disabled; unseen, under field "a", nothing does.
+        assert!(tooltip_at(&off_first, at).0, "the test can see a tooltip");
+        assert!(!tooltip_at(&off_second, at).0);
     }
 
     #[test]

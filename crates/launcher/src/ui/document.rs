@@ -949,6 +949,11 @@ impl Document {
                 numbers: None,
             });
             f.table_fill = self.table_fill.filter(|_| fill);
+            // The window fits its content: every page gets the room of the tallest, so the
+            // window keeps its size when the page changes. Wayland compositors place a window, and
+            // KWin keeps its centre where it was when the window resizes itself: the tabs would
+            // move with each page.
+            f.steady_tabs = !fill;
             f.show(ui);
             need_w = f.need;
             table_used = f.table_used;

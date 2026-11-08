@@ -502,7 +502,11 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         children: Children::Only(&["tab"]),
-        ..spec("tabs", Category::Layout, "Tab pages; each `tab` is one page.")
+        ..spec(
+            "tabs",
+            Category::Layout,
+            "Tab pages; each `tab` is one page. In a window that fits its content, every page takes the room of the largest, so the window keeps its size when the page changes.",
+        )
     },
     Spec {
         args: &[req("title", Ty::Template, "The tab's title.")],

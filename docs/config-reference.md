@@ -79,7 +79,7 @@ A titled box around related controls.
 
 ### `tabs`
 
-Tab pages; each `tab` is one page.
+Tab pages; each `tab` is one page. In a window that fits its content, every page takes the room of the largest, so the window keeps its size when the page changes.
 
 - block: `tab`
 
