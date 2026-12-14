@@ -58,5 +58,37 @@ pub fn launcher_exe() -> PathBuf {
 pub fn build_release_launcher() -> Result<(), String> {
     crate::icons::ico_step()?;
     step("release build");
-    run(cargo().args(["build", "--release", "-p", "launcher"]))
+    run(cargo().args(["build", "--release", "-p", "launcher"]))?;
+    if cfg!(windows) {
+        step("no DLL C runtime (.cargo/config.toml)");
+        no_dll_crt(&launcher_exe())?;
+    }
+    Ok(())
+}
+
+/// The DLLs a Windows binary must not import: the C and C++ runtimes, which a clean machine
+/// doesn't have (`.cargo/config.toml` links them statically).
+const DLL_CRT: &[&str] = &["msvcp140", "vcruntime140", "api-ms-win-crt-"];
+
+/// Fails if `exe` imports a runtime DLL. An import names its DLL in plain ASCII, so a search of the
+/// file's bytes finds one without parsing the import table.
+fn no_dll_crt(exe: &std::path::Path) -> Result<(), String> {
+    let bytes = std::fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let lower = bytes.to_ascii_lowercase();
+    let found: Vec<&str> = DLL_CRT
+        .iter()
+        .copied()
+        .filter(|name| lower.windows(name.len()).any(|w| w == name.as_bytes()))
+        .collect();
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} imports the DLL C runtime ({}), which a clean machine doesn't have: is \
+             `-C target-feature=+crt-static` missing (a RUSTFLAGS variable replaces \
+             .cargo/config.toml's)?",
+            exe.display(),
+            found.join(", ")
+        ))
+    }
 }

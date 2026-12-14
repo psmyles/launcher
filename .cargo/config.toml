@@ -1,2 +1,19 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# The static CRT on Windows, as in Fire and 3D Review.
+#
+# `launcher.exe` links the C and C++ runtimes into itself rather than importing them. Built against
+# the DLL runtime, Luau's C++ (through mlua) makes it import `MSVCP140.dll` and `VCRUNTIME140*.dll`,
+# and the installer doesn't ship the Visual C++ redistributable: a clean machine without it can't
+# start Launcher, so Asset Check's window can't open there either (found in Windows Sandbox,
+# 2026-12-14).
+#
+# What `cc` compiles (Luau, sokol, ring) follows this flag on its own, building `/MT`. Nothing
+# prebuilt and `/MD` is linked, which is what makes the switch safe: a mixed-CRT link fails or
+# misbehaves. The release build checks the import table (`xtask/src/util.rs`, `no_dll_crt`).
+#
+# A `RUSTFLAGS` environment variable replaces this list rather than adding to it, so a build with
+# one set must carry `-C target-feature=+crt-static` itself.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
