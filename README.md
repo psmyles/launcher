@@ -10,7 +10,7 @@ source (Wayland or X11; no installer yet).
 
 Get the latest version from [Releases](https://github.com/psmyles/launcher/releases/latest):
 
-- **Windows:** `Launcher-<version>.exe`. It installs for your user only, with no admin
+- **Windows:** `Launcher-setup-windows-x64.exe`. It installs for your user only, with no admin
   rights needed, and opens `.launcher` files when you double-click them.
 - **macOS (Apple silicon):** `Launcher-<version>.dmg`, signed and notarized.
 
@@ -109,7 +109,7 @@ it, which needs Xcode 26 or later.
 **Windows** (needs [Inno Setup](https://jrsoftware.org/isdl.php) 6.5.2 or later):
 
 ```sh
-cargo xtask package-windows           # target/package/Launcher-<version>.exe
+cargo xtask package-windows           # target/package/Launcher-setup-windows-x64.exe
 ```
 
 A per-user install into `%LOCALAPPDATA%\Programs\Launcher`, no admin rights. Double-clicking a
@@ -117,9 +117,9 @@ A per-user install into `%LOCALAPPDATA%\Programs\Launcher`, no admin rights. Dou
 adds a Start Menu shortcut, and optionally a desktop shortcut and a PATH entry. Uninstalling takes
 all of that out again and keeps the user's app data.
 
-Beside the installer, `package-windows` writes `target/package/Launcher-setup-windows-x64.exe`
-and its `.sha256`. Upload all three to the GitHub release, and publish it only once they are up:
-installed copies update themselves from the latest release. When a window opens, launcher.exe
+The installer is named by product.json's `update.asset`, the same in every release, and
+`package-windows` writes its `.sha256` beside it. Upload both to the GitHub release, and publish it
+only once they are up: installed copies update themselves from the latest release. When a window opens, launcher.exe
 starts `launcher-update.exe` (on [app-update](https://github.com/psmyles/app-update)), which waits
 30 seconds, checks at most once a day, and installs a newer release while Launcher keeps running,
 undoing it if it fails; `update.log` beside launcher.exe says what happened. A pre-release is never

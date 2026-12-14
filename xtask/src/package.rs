@@ -127,6 +127,16 @@ pub fn run_windows(args: &[String]) -> Result<(), String> {
         .map(str::to_string)
         .unwrap_or(product("version")?);
     let publisher = product("publisher")?;
+    // Installed copies update themselves from the latest GitHub release (launcher-update): they
+    // download product.json's update.asset from it by that fixed name, so Setup is written under
+    // it (ISCC adds the ".exe").
+    let asset_name = product_at("/update/asset")?;
+    let output_base = asset_name
+        .strip_suffix(".exe")
+        .filter(|base| !base.is_empty())
+        .ok_or_else(|| {
+            format!("product.json's update.asset must name the installer's .exe: {asset_name:?}")
+        })?;
     let out = out_dir();
     util::step("wizard images and notices");
     let wizard = out.join("wizard");
@@ -149,9 +159,10 @@ pub fn run_windows(args: &[String]) -> Result<(), String> {
             .arg(format!("/DWizardImages={large}"))
             .arg(format!("/DWizardSmallImages={small}"))
             .arg(format!("/DOutputDir={}", out.display()))
+            .arg(format!("/DOutputBase={output_base}"))
             .arg(root.join("packaging/windows/launcher.iss")),
     )?;
-    let setup = out.join(format!("Launcher-{version}.exe"));
+    let setup = out.join(&asset_name);
     let size = std::fs::metadata(&setup).map(|m| m.len()).unwrap_or(0);
     println!(
         "{} ({:.2} MB)",
@@ -159,24 +170,15 @@ pub fn run_windows(args: &[String]) -> Result<(), String> {
         size as f64 / 1024.0 / 1024.0
     );
 
-    // Installed copies update themselves from the latest GitHub release (launcher-update): they
-    // download product.json's update.asset from it by that fixed name, and check it against
-    // <asset>.sha256 (sha256sum's format: "<hex>  <name>").
-    util::step("the updater's copy and its SHA-256");
-    let asset_name = product_at("/update/asset")?;
-    if asset_name.is_empty() {
-        return Err(
-            "product.json is missing update.asset (the installer's name in every release)".into(),
-        );
-    }
-    let asset = out.join(&asset_name);
-    std::fs::copy(&setup, &asset).map_err(|e| format!("{}: {e}", asset.display()))?;
+    // The updater checks the download against <asset>.sha256 (sha256sum's format:
+    // "<hex>  <name>").
+    util::step("its SHA-256");
     let sums = out.join(format!("{asset_name}.sha256"));
-    std::fs::write(&sums, format!("{}  {asset_name}\n", sha256_hex(&asset)?))
+    std::fs::write(&sums, format!("{}  {asset_name}\n", sha256_hex(&setup)?))
         .map_err(|e| format!("{}: {e}", sums.display()))?;
     println!(
-        "for the GitHub release, also upload {} and {}",
-        asset.display(),
+        "for the GitHub release, upload {} and {}",
+        setup.display(),
         sums.display()
     );
     Ok(())

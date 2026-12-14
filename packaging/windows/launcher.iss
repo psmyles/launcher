@@ -4,6 +4,7 @@
 ;   /DAppVersion=0.1.0 /DAppPublisher=... /DSourceExe=...\launcher.exe /DSourceIcon=...\launcher.ico
 ;   /DSourceUpdater=...\launcher-update.exe
 ;   /DNoticesDir=... /DWizardImages=a.png,b.png,... /DWizardSmallImages=... /DOutputDir=...
+;   /DOutputBase=Launcher-setup-windows-x64
 ;
 ; State, trust and history live in %LOCALAPPDATA%\Launcher (app data), which neither an upgrade
 ; nor the uninstaller touches.
@@ -13,6 +14,9 @@
 #endif
 #ifndef SourceUpdater
   #error SourceUpdater is not defined; build with cargo xtask package-windows
+#endif
+#ifndef OutputBase
+  #error OutputBase is not defined; build with cargo xtask package-windows
 #endif
 #if VER < EncodeVer(6, 5, 2)
   #error Inno Setup 6.5.2 or later is needed (PNG wizard images)
@@ -37,7 +41,9 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
-OutputBaseFilename={#AppName}-{#AppVersion}
+; product.json's update.asset without ".exe": the one name every release carries, which installed
+; copies update themselves from (launcher-update).
+OutputBaseFilename={#OutputBase}
 SetupIconFile={#SourceIcon}
 UninstallDisplayIcon={app}\launcher.exe
 UninstallDisplayName={#AppName}
