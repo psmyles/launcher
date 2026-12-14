@@ -1,0 +1,21 @@
+[package]
+name = "launcher-update"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# `launcher-update.exe`, Launcher's updater, installed beside launcher.exe: app-update's updater
+# with Launcher's identity (`APP`, from product.json). launcher.exe starts it when it opens a window
+# (`launcher_update::at_launch`); `launcher-update` in a terminal, or Asset Check, runs it at once.
+# A console program: launcher.exe starts it without a window. The package name is the exe's name,
+# which build.rs holds to product.json's `update.updater`.
+
+[dependencies]
+app-update.workspace = true
+
+[build-dependencies]
+# build.rs reads ../../product.json, the one place the product's metadata is edited.
+serde_json.workspace = true
+
+[lints]
+workspace = true

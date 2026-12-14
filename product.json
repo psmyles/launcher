@@ -5,6 +5,10 @@
   "publisher": "Chandan Singh",
   "description": "A GUI front end for scripted workflows",
   "copyright": "Copyright (c) 2026 Chandan Singh",
-  "homepage": "",
-  "bundleId": "com.psmyles.launcher"
+  "homepage": "https://github.com/psmyles/launcher",
+  "bundleId": "com.psmyles.launcher",
+  "update": {
+    "asset": "Launcher-setup-windows-x64.exe",
+    "updater": "launcher-update.exe"
+  }
 }

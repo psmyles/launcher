@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 launcher-core.workspace = true
+# Starts `launcher-update.exe` in the background when a window opens (Windows, installed copies).
+launcher-update.workspace = true
 sokol-gfx.workspace = true
 # `serde`: the theme file maps onto egui's Style (ui/theme.rs).
 egui = { workspace = true, features = ["serde"] }

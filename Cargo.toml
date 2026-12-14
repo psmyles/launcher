@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/launcher-core",
     "crates/launcher",
+    "crates/launcher-update",
     "crates/sokol-gfx",
     "tools/argdump",
     "xtask",
@@ -28,7 +29,13 @@ unimplemented = "warn"
 
 [workspace.dependencies]
 launcher-core = { path = "crates/launcher-core" }
+launcher-update = { path = "crates/launcher-update" }
 sokol-gfx = { path = "crates/sokol-gfx" }
+# Silent background updates from the GitHub releases (Windows), shared with Fire and 3D Review:
+# `launcher-update.exe` beside launcher.exe is its updater. By tag; to build against an unreleased
+# checkout, patch it for one command:
+# `--config 'patch."https://github.com/psmyles/app-update".app-update.path="../app-update"'`.
+app-update = { git = "https://github.com/psmyles/app-update", tag = "v0.1.0" }
 # The GUI (N8, N16). egui, egui-winit and winit move together; accesskit stays off.
 egui = { version = "=0.36.2", default-features = false, features = ["default_fonts"] }
 egui-winit = { version = "=0.36.2", default-features = false, features = ["clipboard", "links"] }

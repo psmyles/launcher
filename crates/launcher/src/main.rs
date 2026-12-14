@@ -4,7 +4,8 @@
 //! Startup order:
 //!   1. Borrow the parent console (Windows), so CLI output reaches a terminal.
 //!   2. Parse the command line; non-GUI modes print and exit here, with no window or GPU.
-//!   3. Start the GPU bring-up and font loading threads (the longest items) before anything else.
+//!   3. Start the GPU bring-up and font loading threads (the longest items) before anything else,
+//!      then the updater (launcher-update), which waits before it does anything.
 //!   4. Build the event loop and run the shell; show a fatal error after the loop returns.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -54,6 +55,12 @@ fn main() {
 
     let gpu = gfx::Gpu::start(gfx::Policy::from_env());
     let fonts = ui::fonts::load();
+    // A window opens (the CLI modes have returned above): start the updater (app-update, through
+    // launcher-update). Off this thread, and the updater itself waits before doing anything, so it
+    // never competes with the first frame. Nothing on a dev build, off Windows, or where
+    // system.toml beside launcher.exe turns updates off. An Asset Check window from the git hook
+    // starts it too; at most once a day does it look further.
+    launcher_update::at_launch();
     let event_loop = match EventLoop::<app::AppEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
