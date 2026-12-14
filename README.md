@@ -117,6 +117,15 @@ A per-user install into `%LOCALAPPDATA%\Programs\Launcher`, no admin rights. Dou
 adds a Start Menu shortcut, and optionally a desktop shortcut and a PATH entry. Uninstalling takes
 all of that out again and keeps the user's app data.
 
+Beside the installer, `package-windows` writes `target/package/Launcher-setup-windows-x64.exe`
+and its `.sha256`. Upload all three to the GitHub release, and publish it only once they are up:
+installed copies update themselves from the latest release. When a window opens, launcher.exe
+starts `launcher-update.exe` (on [app-update](https://github.com/psmyles/app-update)), which waits
+30 seconds, checks at most once a day, and installs a newer release while Launcher keeps running,
+undoing it if it fails; `update.log` beside launcher.exe says what happened. A pre-release is never
+offered. `system.toml` beside launcher.exe turns updates off on one computer:
+`[update] enabled = false`.
+
 **macOS** (on an Apple silicon Mac with the Xcode command-line tools):
 
 ```sh

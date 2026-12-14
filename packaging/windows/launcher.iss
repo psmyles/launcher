@@ -2,6 +2,7 @@
 ; package-windows`, which passes the defines below from product.json and target\package:
 ;
 ;   /DAppVersion=0.1.0 /DAppPublisher=... /DSourceExe=...\launcher.exe /DSourceIcon=...\launcher.ico
+;   /DSourceUpdater=...\launcher-update.exe
 ;   /DNoticesDir=... /DWizardImages=a.png,b.png,... /DWizardSmallImages=... /DOutputDir=...
 ;
 ; State, trust and history live in %LOCALAPPDATA%\Launcher (app data), which neither an upgrade
@@ -9,6 +10,9 @@
 
 #ifndef AppVersion
   #error AppVersion is not defined; build with cargo xtask package-windows
+#endif
+#ifndef SourceUpdater
+  #error SourceUpdater is not defined; build with cargo xtask package-windows
 #endif
 #if VER < EncodeVer(6, 5, 2)
   #error Inno Setup 6.5.2 or later is needed (PNG wizard images)
@@ -48,8 +52,10 @@ WizardImageStretch=no
 WizardImageBackColor=$393634
 ChangesAssociations=yes
 ChangesEnvironment=yes
-; A running launcher is closed for an upgrade (Restart Manager) and not restarted: its user
-; opens the file again.
+; A running launcher is closed for an upgrade by hand (Restart Manager) and not restarted: its
+; user opens the file again. An update by launcher-update closes nothing: it renames every
+; installed file to .old first and runs this Setup with /NOCLOSEAPPLICATIONS, so an open window
+; (an Asset Check window a git hook waits on, say) keeps running and keeps its exit code.
 CloseApplications=yes
 RestartApplications=no
 
@@ -59,9 +65,25 @@ Name: "path"; Description: "Add launcher to my PATH (to use launcher check and l
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+; The updater (crates/launcher-update, on app-update): launcher.exe starts it when a window opens,
+; and it installs Launcher's newer GitHub releases in the background by running this Setup silently.
+Source: "{#SourceUpdater}"; DestDir: "{app}"; Flags: ignoreversion
 ; The licence notices (LICENSE.txt, THIRD-PARTY-NOTICES.md, licenses\): the exe links
 ; third-party code whose licences require them to travel with it.
 Source: "{#NoticesDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[UninstallDelete]
+; What launcher.exe and launcher-update write beside launcher.exe, which Setup didn't install:
+; this computer's settings (system.toml), the updater's log, state, journal and lock, and the
+; previous version's files an update renamed to .old (or copied to .bak) that were still in use
+; when it finished.
+Type: files; Name: "{app}\system.toml"
+Type: files; Name: "{app}\update.log"
+Type: files; Name: "{app}\update-state.txt"
+Type: files; Name: "{app}\update-journal.txt"
+Type: files; Name: "{app}\update.lock"
+Type: files; Name: "{app}\*.old"
+Type: files; Name: "{app}\*.bak"
 
 [Icons]
 Name: "{userprograms}\{#AppName}"; Filename: "{app}\launcher.exe"; AppUserModelID: "{#AppUserModelId}"; Comment: "Open .launcher files"

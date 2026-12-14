@@ -44,14 +44,29 @@ const NOTICES: [(&str, &str); 5] = [
 
 /// A string field of product.json.
 pub fn product(key: &str) -> Result<String, String> {
+    product_at(&format!("/{key}"))
+}
+
+/// A string field of product.json by JSON pointer (`/update/asset`); empty when it's missing.
+fn product_at(pointer: &str) -> Result<String, String> {
     let path = util::root().join("product.json");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let v: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(v.get(key)
+    Ok(v.pointer(pointer)
         .and_then(|x| x.as_str())
         .unwrap_or_default()
         .to_string())
+}
+
+/// The SHA-256 of a file, as 64 lowercase hex digits.
+fn sha256_hex(path: &Path) -> Result<String, String> {
+    use sha2::Digest as _;
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn out_dir() -> PathBuf {
@@ -128,6 +143,7 @@ pub fn run_windows(args: &[String]) -> Result<(), String> {
             .arg(format!("/DAppVersion={version}"))
             .arg(format!("/DAppPublisher={publisher}"))
             .arg(format!("/DSourceExe={}", util::launcher_exe().display()))
+            .arg(format!("/DSourceUpdater={}", util::updater_exe().display()))
             .arg(format!("/DSourceIcon={}", root.join(icons::ICO).display()))
             .arg(format!("/DNoticesDir={}", notices.display()))
             .arg(format!("/DWizardImages={large}"))
@@ -141,6 +157,27 @@ pub fn run_windows(args: &[String]) -> Result<(), String> {
         "{} ({:.2} MB)",
         setup.display(),
         size as f64 / 1024.0 / 1024.0
+    );
+
+    // Installed copies update themselves from the latest GitHub release (launcher-update): they
+    // download product.json's update.asset from it by that fixed name, and check it against
+    // <asset>.sha256 (sha256sum's format: "<hex>  <name>").
+    util::step("the updater's copy and its SHA-256");
+    let asset_name = product_at("/update/asset")?;
+    if asset_name.is_empty() {
+        return Err(
+            "product.json is missing update.asset (the installer's name in every release)".into(),
+        );
+    }
+    let asset = out.join(&asset_name);
+    std::fs::copy(&setup, &asset).map_err(|e| format!("{}: {e}", asset.display()))?;
+    let sums = out.join(format!("{asset_name}.sha256"));
+    std::fs::write(&sums, format!("{}  {asset_name}\n", sha256_hex(&asset)?))
+        .map_err(|e| format!("{}: {e}", sums.display()))?;
+    println!(
+        "for the GitHub release, also upload {} and {}",
+        asset.display(),
+        sums.display()
     );
     Ok(())
 }

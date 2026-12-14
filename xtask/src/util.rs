@@ -54,14 +54,31 @@ pub fn launcher_exe() -> PathBuf {
         .join(format!("launcher{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// The release build, after redrawing the .ico if the artwork changed.
+/// The release updater binary, installed beside the launcher (crates/launcher-update).
+pub fn updater_exe() -> PathBuf {
+    root()
+        .join("target")
+        .join("release")
+        .join(format!("launcher-update{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// The release build (the launcher and its updater), after redrawing the .ico if the artwork
+/// changed.
 pub fn build_release_launcher() -> Result<(), String> {
     crate::icons::ico_step()?;
     step("release build");
-    run(cargo().args(["build", "--release", "-p", "launcher"]))?;
+    run(cargo().args([
+        "build",
+        "--release",
+        "-p",
+        "launcher",
+        "-p",
+        "launcher-update",
+    ]))?;
     if cfg!(windows) {
         step("no DLL C runtime (.cargo/config.toml)");
         no_dll_crt(&launcher_exe())?;
+        no_dll_crt(&updater_exe())?;
     }
     Ok(())
 }
