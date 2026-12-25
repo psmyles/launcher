@@ -4,22 +4,41 @@ Every step built into Launcher, by add-on. In a tool file a step is written `add
 
 ## 3D Review (`review3d`)
 
-Optimize FBX models into LODs, check them against a game engine's rules, and open them in 3D Review.
+Optimize FBX and glTF models into LODs, check them against a game engine's rules, and open them in 3D Review.
 
 ### Run an optimization preset — `review3d.run-preset`
 
-Runs a preset saved from 3D Review's Opt workspace on FBX models, just as it was saved: its operations, its LODs and how it saves them. The results are saved as FBX files.
+Runs a preset saved from 3D Review's Opt workspace on FBX and glTF models, just as it was saved: its operations, its LODs and how it saves them. A glTF model is saved as a .glb file, any other as the preset says.
 
 On its card: *Run {preset} on the models in {models}*
 
 | Setting | Kind | |
 |---|---|---|
 | `preset` (Preset) | file | *needed*. .json files. A preset saved from 3D Review's Opt workspace (Save preset). |
-| `models` (Models) | folder | *needed*. or a list of files an earlier step found. A folder of FBX models, one FBX file, or the models an earlier step found (an audit's Models to fix). |
+| `models` (Models) | folder | *needed*. or a list of files an earlier step found. A folder of FBX and glTF models, one model file, or the models an earlier step found (an audit's Models to fix). |
 | `subfolders` (Include the folders inside it) | tick-box | starts as `true` |
 | `save-to` (Save to) | folder | *needed*. The results go here. Models found in a folder keep their place below it; models given one by one go straight in. |
 | `if-there` (If the files are already there) | choice | starts as `Replace them` |
-| `replace-models` (Let the results replace the models) | tick-box | starts as `false`. When Save to is the models' own folder and nothing is added to the file names, each model is replaced by its result, so a game engine that already uses it picks up the new one. There's no undo: keep the models in source control. |
+| `replace-models` (Let the results replace the models) | tick-box | starts as `false`. When Save to is the models' own folder and nothing is added to the file names, each model is replaced by its result, so a game engine that already uses it picks up the new one. A .gltf file stays, with its .glb result beside it. There's no undo: keep the models in source control. |
+| `suffix` (Add to each file name) | text | Advanced. For example _optimized. |
+| `report` (Save the full report to) | file | .json files. Advanced. A JSON file with every figure, for a script or a pipeline. |
+
+Gives back: `{name.files}` (Files saved, a list of files), `{name.skipped-models}` (Models skipped, a list of files), `{name.optimized}` (How many were done, a number), `{name.skipped}` (How many were skipped, a number)
+
+### Run a ready-made preset — `review3d.run-ready-made`
+
+Runs one of the presets that come with 3D Review on FBX and glTF models, with nothing to make or save in 3D Review first. A glTF model is saved as a .glb file, any other as FBX.
+
+On its card: *Run {preset} on the models in {models}*
+
+| Setting | Kind | |
+|---|---|---|
+| `preset` (Preset) | choice | starts as `Clean up`. Clean up merges duplicate vertices and puts the triangles in the order a GPU reads fastest: the model looks the same. LOD chain does that, then adds LODs with a half, a quarter and an eighth of the triangles. Mobile does it and brings the model down to a quarter. Collision mesh replaces each object with its convex hull. |
+| `models` (Models) | folder | *needed*. or a list of files an earlier step found. A folder of FBX and glTF models, one model file, or the models an earlier step found (an audit's Models to fix). |
+| `subfolders` (Include the folders inside it) | tick-box | starts as `true` |
+| `save-to` (Save to) | folder | *needed*. The results go here. Models found in a folder keep their place below it; models given one by one go straight in. |
+| `if-there` (If the files are already there) | choice | starts as `Replace them` |
+| `replace-models` (Let the results replace the models) | tick-box | starts as `false`. When Save to is the models' own folder and nothing is added to the file names, each model is replaced by its result, so a game engine that already uses it picks up the new one. A .gltf file stays, with its .glb result beside it. There's no undo: keep the models in source control. |
 | `suffix` (Add to each file name) | text | Advanced. For example _optimized. |
 | `report` (Save the full report to) | file | .json files. Advanced. A JSON file with every figure, for a script or a pipeline. |
 
@@ -27,14 +46,14 @@ Gives back: `{name.files}` (Files saved, a list of files), `{name.skipped-models
 
 ### Audit models — `review3d.audit`
 
-Checks FBX models against an audit preset saved from 3D Review's Aud workspace, and gives back the models that need fixing, for a next step to work on (Run an optimization preset, say).
+Checks FBX and glTF models against an audit preset saved from 3D Review's Aud workspace, and gives back the models that need fixing, for a next step to work on (Run an optimization preset, say).
 
 On its card: *Audit the models in {models} with {profile}*
 
 | Setting | Kind | |
 |---|---|---|
 | `profile` (Audit preset) | file | *needed*. .json files. An audit profile saved from 3D Review's Aud workspace (Save profile). |
-| `models` (Models) | folder | *needed*. A folder of FBX models. One FBX file works too. |
+| `models` (Models) | folder | *needed*. A folder of FBX and glTF models. One model file works too. |
 | `subfolders` (Include the folders inside it) | tick-box | starts as `true` |
 | `needs-fixing` (A model needs fixing when it has) | choice | starts as `Errors` |
 | `stop` (Stop the tool when a model needs fixing) | tick-box | starts as `false`. Leave it off to carry on, so a next step can fix the models. |
@@ -50,7 +69,7 @@ On its card: *Count what is in {model}*
 
 | Setting | Kind | |
 |---|---|---|
-| `model` (Model) | file | *needed*. .fbx files. An FBX file. |
+| `model` (Model) | file | *needed*. .fbx, .glb or .gltf files. An FBX or glTF file. |
 
 Gives back: `{name.polygons}` (Polygons, a number), `{name.triangles}` (Triangles, a number), `{name.vertices}` (Vertices, a number), `{name.gpu-vertices}` (GPU vertices, a number)
 
@@ -62,7 +81,7 @@ On its card: *Open {model} in 3D Review*
 
 | Setting | Kind | |
 |---|---|---|
-| `model` (Model) | file | .fbx files. An FBX file. Leave it empty to just start 3D Review. |
+| `model` (Model) | file | .fbx, .glb or .gltf files. An FBX or glTF file. Leave it empty to just start 3D Review. |
 
 
 ## Ask or tell (`ask-tell`)
