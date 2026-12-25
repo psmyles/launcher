@@ -16,7 +16,7 @@ Get the latest version from [Releases](https://github.com/psmyles/launcher/relea
 
 ## What a tool looks like
 
-This one checks a folder of FBX models against an audit preset from
+This one checks a folder of models against an audit preset from
 [3D Review](https://github.com/psmyles/3d-review), then makes LODs for the models that failed,
 in place, so the game engine picks them up:
 

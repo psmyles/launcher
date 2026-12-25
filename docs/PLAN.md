@@ -205,7 +205,7 @@ checkers are built (`D:\Dev\fire\target\release\fire-cli.exe` and
 
    ```sh
    fire-cli check --staged --rules rules/rules.json --results .git/asset-check/results-fire-cli.json
-   review3d-cli audit --staged --rules rules/rules.json --results .git/asset-check/results-review3d-cli.json
+   review3d-cli check --staged --rules rules/rules.json --results .git/asset-check/results-review3d-cli.json
    ```
 
 What they hold:

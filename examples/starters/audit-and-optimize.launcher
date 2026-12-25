@@ -1,6 +1,6 @@
 tool "Audit and optimize" format=2 requires="0.2"
 
-example name="Audit and optimize" about="Audit every FBX model in a folder with an audit preset, then run an Opt preset on just the models that need fixing." suggest="review3d"
+example name="Audit and optimize" about="Audit every FBX and glTF model in a folder with an audit preset, then run an Opt preset on just the models that need fixing." suggest="review3d"
 
 window {
     file "rules" label="Audit preset" extensions="json" required=#true must-exist=#true
