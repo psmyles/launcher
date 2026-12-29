@@ -12,7 +12,13 @@ use launcher_core::addons::{Library, StepDef};
 use launcher_core::config::tool_edit::StepAt;
 
 use super::steps::app_mark;
-use crate::ui::theme;
+use crate::ui::{fit, theme};
+
+/// The panel's size, in a window with room for it.
+const SIZE: egui::Vec2 = egui::vec2(760.0, 480.0);
+/// The groups' column, and the least the three columns take together.
+const GROUPS_W: f32 = 160.0;
+const LEAST_W: f32 = 560.0;
 
 /// The space inside every pane and row of the panel, so their contents line up: across (the
 /// title, the groups, the steps and the details start the same distance in) and down (the first
@@ -226,11 +232,14 @@ pub fn show(ctx: &egui::Context, p: &mut Picker, cx: &PickCx) -> Picked {
             return Picked::Add(d.clone());
         }
     }
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(12.0);
+    // As large as it needs, or as the window lets it be.
+    let size = SIZE.min(fit::dialog_room(ctx, &frame));
     let modal = egui::Modal::new(egui::Id::new("step-picker"))
-        .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(12.0))
+        .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(760.0);
-            ui.set_height(480.0);
+            ui.set_width(size.x);
+            ui.set_height(size.y);
             ui.horizontal(|ui| {
                 ui.add_space(PAD);
                 let title = if p.checks_only {
@@ -247,7 +256,7 @@ pub fn show(ctx: &egui::Context, p: &mut Picker, cx: &PickCx) -> Picked {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut p.search)
                             .hint_text("Search steps…")
-                            .desired_width(320.0),
+                            .desired_width((ui.available_width() - 120.0).clamp(80.0, 320.0)),
                     );
                     if p.focus {
                         r.request_focus();
@@ -257,85 +266,120 @@ pub fn show(ctx: &egui::Context, p: &mut Picker, cx: &PickCx) -> Picked {
             });
             theme::gap_small(ui);
             ui.separator();
-            ui.horizontal_top(|ui| {
-                // Groups.
-                ui.vertical(|ui| {
-                    ui.set_width(160.0);
-                    ui.spacing_mut().button_padding = egui::vec2(PAD, PAD_Y);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (g, name) in &groups {
-                        let on = p.search.trim().is_empty() && p.group == *g;
-                        // The whole width is the button.
-                        let b = egui::Button::selectable(on, (name.as_str(), egui::Atom::grow()))
-                            .min_size(egui::vec2(ui.available_width(), 0.0));
-                        if ui.add(b).clicked() {
-                            p.group = g.clone();
-                            p.search.clear();
-                        }
-                    }
-                });
-                ui.separator();
-                // Steps.
-                ui.vertical(|ui| {
-                    ui.set_width(300.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("picker-steps")
-                        .max_height(420.0)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            if list.is_empty() {
-                                egui::Frame::new()
-                                    .inner_margin(egui::Margin::symmetric(PAD as i8, PAD_Y as i8))
-                                    .show(ui, |ui| {
-                                        ui.label(RichText::new("No steps match.").weak());
-                                    });
-                            }
-                            for d in &list {
-                                let on = p.selected.as_deref() == Some(d.id.as_str());
-                                let blocked = (cx.blocked)(d).is_some();
-                                let missing = blocked || (cx.missing)(d).is_some();
-                                let r = entry(ui, d, on, missing);
-                                if r.clicked() {
-                                    p.selected = Some(d.id.clone());
-                                }
-                                if r.double_clicked() && !blocked {
+            // The three columns, each scrolling on its own; in a window too narrow for them side
+            // by side, they scroll together.
+            let height = ui.available_height();
+            let line = 2.0 * ui.spacing().item_spacing.x + 6.0;
+            let lists = size.x.max(LEAST_W) - GROUPS_W - 2.0 * line;
+            let (list_w, about_w) = (lists * 0.54, lists * 0.46);
+            egui::ScrollArea::horizontal()
+                .id_salt("picker-columns")
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.set_height(height);
+                        // Groups.
+                        ui.vertical(|ui| {
+                            ui.set_width(GROUPS_W);
+                            egui::ScrollArea::vertical()
+                                .id_salt("picker-groups")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().button_padding = egui::vec2(PAD, PAD_Y);
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    for (g, name) in &groups {
+                                        let on = p.search.trim().is_empty() && p.group == *g;
+                                        // The whole width is the button.
+                                        let b = egui::Button::selectable(
+                                            on,
+                                            (name.as_str(), egui::Atom::grow()),
+                                        )
+                                        .min_size(egui::vec2(ui.available_width(), 0.0));
+                                        if ui.add(b).clicked() {
+                                            p.group = g.clone();
+                                            p.search.clear();
+                                        }
+                                    }
+                                });
+                        });
+                        ui.separator();
+                        // Steps.
+                        ui.vertical(|ui| {
+                            ui.set_width(list_w);
+                            egui::ScrollArea::vertical()
+                                .id_salt("picker-steps")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    if list.is_empty() {
+                                        egui::Frame::new()
+                                            .inner_margin(egui::Margin::symmetric(
+                                                PAD as i8,
+                                                PAD_Y as i8,
+                                            ))
+                                            .show(ui, |ui| {
+                                                ui.label(RichText::new("No steps match.").weak());
+                                            });
+                                    }
+                                    for d in &list {
+                                        let on = p.selected.as_deref() == Some(d.id.as_str());
+                                        let blocked = (cx.blocked)(d).is_some();
+                                        let missing = blocked || (cx.missing)(d).is_some();
+                                        let r = entry(ui, d, on, missing);
+                                        if r.clicked() {
+                                            p.selected = Some(d.id.clone());
+                                        }
+                                        if r.double_clicked() && !blocked {
+                                            picked = Picked::Add(d.clone());
+                                        }
+                                        if on && (up || down) {
+                                            r.scroll_to_me(None);
+                                        }
+                                    }
+                                });
+                        });
+                        ui.separator();
+                        // What the step does.
+                        ui.vertical(|ui| {
+                            ui.set_width(about_w);
+                            let Some(d) = p
+                                .selected
+                                .as_ref()
+                                .and_then(|s| list.iter().find(|d| &d.id == s))
+                            else {
+                                return;
+                            };
+                            let blocked = (cx.blocked)(d);
+                            // The button stays in reach under a long description.
+                            let button = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                            let under = button + theme::extras(ui).gap + PAD_Y;
+                            egui::ScrollArea::vertical()
+                                .id_salt("picker-about")
+                                .max_height((ui.available_height() - under).max(0.0))
+                                .show(ui, |ui| {
+                                    egui::Frame::new()
+                                        .inner_margin(egui::Margin::symmetric(
+                                            PAD as i8,
+                                            PAD_Y as i8,
+                                        ))
+                                        .show(ui, |ui| {
+                                            details(
+                                                ui,
+                                                d,
+                                                blocked.clone().or_else(|| (cx.missing)(d)),
+                                            );
+                                        });
+                                });
+                            theme::gap(ui);
+                            ui.horizontal(|ui| {
+                                ui.add_space(PAD);
+                                let add = egui::Button::new(RichText::new("Add step").strong());
+                                if ui.add_enabled(blocked.is_none(), add).clicked() {
                                     picked = Picked::Add(d.clone());
                                 }
-                                if on && (up || down) {
-                                    r.scroll_to_me(None);
-                                }
-                            }
+                            });
                         });
+                    });
                 });
-                ui.separator();
-                // What the step does.
-                ui.vertical(|ui| {
-                    ui.set_width(250.0);
-                    let Some(d) = p
-                        .selected
-                        .as_ref()
-                        .and_then(|s| list.iter().find(|d| &d.id == s))
-                    else {
-                        return;
-                    };
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(PAD as i8, PAD_Y as i8))
-                        .show(ui, |ui| {
-                            let blocked = (cx.blocked)(d);
-                            details(ui, d, blocked.clone().or_else(|| (cx.missing)(d)));
-                            theme::gap(ui);
-                            if ui
-                                .add_enabled(
-                                    blocked.is_none(),
-                                    egui::Button::new(RichText::new("Add step").strong()),
-                                )
-                                .clicked()
-                            {
-                                picked = Picked::Add(d.clone());
-                            }
-                        });
-                });
-            });
         });
     // A click outside closes it (Escape is taken above).
     if modal.backdrop_response.clicked() {
@@ -396,7 +440,8 @@ fn entry(ui: &mut Ui, d: &StepDef, on: bool, missing: bool) -> egui::Response {
 fn details(ui: &mut Ui, d: &StepDef, missing: Option<String>) {
     ui.horizontal(|ui| {
         app_mark(ui, &d.app);
-        ui.label(RichText::new(&d.name).strong().size(15.0));
+        let name = RichText::new(&d.name).strong().size(15.0);
+        ui.add(egui::Label::new(name).wrap());
     });
     ui.label(RichText::new(&d.app).weak());
     theme::gap_small(ui);

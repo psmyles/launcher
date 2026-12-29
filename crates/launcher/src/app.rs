@@ -56,6 +56,9 @@ pub enum WindowRequest {
     Size(f32, f32),
 }
 
+/// The smallest the user may make the window (logical px), unless the content needs more.
+pub const MIN_SIZE: (f64, f64) = (320.0, 200.0);
+
 /// How the app was asked to start.
 pub enum Start {
     Home,
@@ -157,7 +160,7 @@ impl App {
                     sets,
                     self.state.values.clone(),
                     self.state.choices.clone(),
-                    proxy,
+                    Some(proxy),
                 );
                 d.set_user_sized(self.state.sized);
                 Mode::Document(Box::new(d))
@@ -168,7 +171,7 @@ impl App {
                     Vec::new(),
                     self.state.values.clone(),
                     self.state.choices.clone(),
-                    proxy,
+                    Some(proxy),
                 );
                 d.open_editor();
                 Mode::Document(Box::new(d))
@@ -212,6 +215,14 @@ impl App {
             (Mode::Console(_), _) | (_, Some(Start::Console { .. })) => (900.0, 560.0),
             (Mode::Gallery(_), _) | (_, Some(Start::Gallery)) => (1280.0, 860.0),
             _ => (560.0, 380.0),
+        }
+    }
+
+    /// The smallest the user may make the window (logical px).
+    pub fn min_size(&self) -> (f64, f64) {
+        match &self.mode {
+            Mode::Document(d) => d.min_size(),
+            _ => MIN_SIZE,
         }
     }
 
@@ -311,7 +322,7 @@ impl App {
             Vec::new(),
             self.state.values.clone(),
             self.state.choices.clone(),
-            proxy,
+            Some(proxy),
         )));
     }
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use egui::{RichText, Sense, Ui};
 use launcher_core::addons::Library;
 
-use crate::ui::theme;
+use crate::ui::{fit, theme};
 
 pub enum HomeEvent {
     Open(PathBuf),
@@ -155,12 +155,13 @@ impl Wizard {
                 .collect()
         };
     }
+}
 
-    fn fits(&self, e: &Example) -> bool {
-        e.suggest
-            .as_ref()
-            .is_some_and(|s| self.found.iter().any(|(id, _)| id == s))
-    }
+/// Whether an example is a good fit for the add-ons found in the folder.
+fn fits(found: &[(String, String)], e: &Example) -> bool {
+    e.suggest
+        .as_ref()
+        .is_some_and(|s| found.iter().any(|(id, _)| id == s))
 }
 
 /// The "Make a new tool" dialog: Some(event) when the person chose.
@@ -168,91 +169,99 @@ pub fn wizard(ui: &mut Ui, w: &mut Wizard) -> Option<HomeEvent> {
     w.detect();
     let mut event = None;
     let mut close = false;
-    let mut order: Vec<usize> = (0..w.examples.len()).collect();
-    order.sort_by_key(|i| !w.fits(&w.examples[*i]));
-    egui::Modal::new(egui::Id::new("new-tool")).show(ui.ctx(), |ui| {
-        ui.set_width(520.0);
-        ui.heading("Make a new tool");
-        theme::gap(ui);
-        ui.label(RichText::new("Project folder (optional)").strong());
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut w.folder)
-                    .hint_text("Leave empty for a tool that isn't about one project")
-                    .desired_width(400.0),
-            );
-            if ui.button("Browse…").clicked() {
-                event = Some(HomeEvent::PickFolder);
-            }
-        });
-        if !w.found.is_empty() {
-            let names: Vec<&str> = w.found.iter().map(|(_, n)| n.as_str()).collect();
-            ui.label(RichText::new(format!("Found here: {}", names.join(" · "))).weak());
-        } else if !w.folder.trim().is_empty() && !Path::new(w.folder.trim()).is_dir() {
-            ui.label(RichText::new("That folder doesn't exist.").color(ui.visuals().warn_fg_color));
-        }
-        theme::gap(ui);
-        ui.label(RichText::new("Start from").strong());
-        egui::ScrollArea::vertical()
-            .max_height(300.0)
-            .show(ui, |ui| {
-                if ui
-                    .radio(w.chosen.is_none(), "Nothing: an empty tool")
-                    .clicked()
-                {
-                    w.chosen = None;
+    let (chosen, examples) = (&mut w.chosen, &w.examples);
+    let (folder, found) = (&mut w.folder, &w.found);
+    let fits = |e: &Example| fits(found, e);
+    let mut order: Vec<usize> = (0..examples.len()).collect();
+    order.sort_by_key(|i| !fits(&examples[*i]));
+    let mut next = false;
+    fit::dialog(
+        ui.ctx(),
+        "new-tool",
+        520.0,
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Make a new tool");
+            theme::gap(ui);
+            ui.label(RichText::new("Project folder (optional)").strong());
+            // From the right, so the field takes what Browse leaves it.
+            let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            let from_right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.allocate_ui_with_layout(line, from_right, |ui| {
+                if ui.button("Browse…").clicked() {
+                    event = Some(HomeEvent::PickFolder);
                 }
-                for i in order {
-                    let e = &w.examples[i];
-                    let fits = w.fits(e);
-                    ui.horizontal(|ui| {
-                        if ui.radio(w.chosen == Some(i), &e.name).clicked() {
-                            w.chosen = Some(i);
-                        }
-                        if fits {
-                            ui.label(
-                                RichText::new("fits this folder")
-                                    .small()
-                                    .color(theme::extras(ui).success),
-                            );
-                        }
-                    });
-                    if !e.about.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(24.0);
-                            ui.label(RichText::new(&e.about).small().weak());
-                        });
-                    }
-                }
+                ui.add(
+                    egui::TextEdit::singleline(folder)
+                        .hint_text("Leave empty for a tool that isn't about one project")
+                        .desired_width(f32::INFINITY),
+                );
             });
-        theme::gap(ui);
-        ui.horizontal(|ui| {
+            if !found.is_empty() {
+                let names: Vec<&str> = found.iter().map(|(_, n)| n.as_str()).collect();
+                ui.label(RichText::new(format!("Found here: {}", names.join(" · "))).weak());
+            } else if !folder.trim().is_empty() && !Path::new(folder.trim()).is_dir() {
+                ui.label(
+                    RichText::new("That folder doesn't exist.").color(ui.visuals().warn_fg_color),
+                );
+            }
+            theme::gap(ui);
+            ui.label(RichText::new("Start from").strong());
+            if ui
+                .radio(chosen.is_none(), "Nothing: an empty tool")
+                .clicked()
+            {
+                *chosen = None;
+            }
+            for i in order {
+                let e = &examples[i];
+                ui.horizontal_wrapped(|ui| {
+                    if ui.radio(*chosen == Some(i), &e.name).clicked() {
+                        *chosen = Some(i);
+                    }
+                    if fits(e) {
+                        ui.label(
+                            RichText::new("fits this folder")
+                                .small()
+                                .color(theme::extras(ui).success),
+                        );
+                    }
+                });
+                if !e.about.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        ui.add(egui::Label::new(RichText::new(&e.about).small().weak()).wrap());
+                    });
+                }
+            }
+        },
+        |ui| {
             if ui.button("Cancel").clicked() {
                 close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
+                next = ui
                     .button(RichText::new("Next: choose where to save it").strong())
-                    .clicked()
-                {
-                    let (name, text) = match w.chosen.map(|i| &w.examples[i]) {
-                        Some(e) => (e.name.clone(), strip_example(&e.text)),
-                        None => (
-                            "My tool".to_string(),
-                            launcher_core::config::tool_edit::new_tool_text("My tool", None),
-                        ),
-                    };
-                    let folder = Some(PathBuf::from(w.folder.trim()))
-                        .filter(|p| !w.folder.trim().is_empty() && p.is_dir());
-                    event = Some(HomeEvent::Create(Template {
-                        file_name: format!("{name}.launcher"),
-                        text,
-                        folder,
-                    }));
-                }
+                    .clicked();
             });
-        });
-    });
+        },
+    );
+    if next {
+        let (name, text) = match w.chosen.map(|i| &w.examples[i]) {
+            Some(e) => (e.name.clone(), strip_example(&e.text)),
+            None => (
+                "My tool".to_string(),
+                launcher_core::config::tool_edit::new_tool_text("My tool", None),
+            ),
+        };
+        let folder = Some(PathBuf::from(w.folder.trim()))
+            .filter(|p| !w.folder.trim().is_empty() && p.is_dir());
+        event = Some(HomeEvent::Create(Template {
+            file_name: format!("{name}.launcher"),
+            text,
+            folder,
+        }));
+    }
     if close {
         return Some(HomeEvent::ClearWizard);
     }
@@ -270,7 +279,18 @@ fn strip_example(text: &str) -> String {
     }
 }
 
+/// The least height the list of tools gets: in a shorter window the whole page scrolls.
+const LIST_LEAST: f32 = 120.0;
+
 pub fn show(ui: &mut Ui, recent: &[PathBuf], error: Option<&str>) -> Option<HomeEvent> {
+    egui::ScrollArea::vertical()
+        .id_salt("home")
+        .auto_shrink([false, false])
+        .show(ui, |ui| page(ui, recent, error))
+        .inner
+}
+
+fn page(ui: &mut Ui, recent: &[PathBuf], error: Option<&str>) -> Option<HomeEvent> {
     let mut event = None;
     theme::gap(ui);
     ui.horizontal(|ui| {
@@ -328,7 +348,9 @@ pub fn show(ui: &mut Ui, recent: &[PathBuf], error: Option<&str>) -> Option<Home
         return event;
     }
     egui::ScrollArea::vertical()
+        .id_salt("your tools")
         .auto_shrink([false, true])
+        .min_scrolled_height(LIST_LEAST)
         .show(ui, |ui| {
             for p in recent {
                 if let Some(e) = recent_row(ui, p) {
@@ -432,7 +454,12 @@ fn recent_row(ui: &mut Ui, p: &Path) -> Option<HomeEvent> {
         RichText::new(side).weak()
     };
     let side_button = egui::Button::new(side_text).frame_when_inactive(lit);
-    if ui.put(side_rect, side_button).clicked() {
+    // Drawn over the row without taking space in the list: `ui.put` would start the next row
+    // under this button, over the end of a folder that takes several lines (L2.28).
+    let mut over = ui.new_child(egui::UiBuilder::new().max_rect(side_rect).layout(
+        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+    ));
+    if over.add(side_button).clicked() {
         event = Some(if exists {
             HomeEvent::Reveal(p.to_path_buf())
         } else {

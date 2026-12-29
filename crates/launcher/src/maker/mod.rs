@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{RichText, Ui};
+use egui::{AtomExt, RichText, Ui};
 use kdl::{KdlDocument, KdlEntry, KdlValue};
 use launcher_core::addons::{Library, Need, StepDef};
 use launcher_core::config::catalog::Os;
@@ -33,7 +33,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::app::AppEvent;
 use crate::ui::form::{number_text, FormCx, FormEvent, FormUi};
-use crate::ui::theme;
+use crate::ui::{fit, theme};
 use picker::{PickCx, Picked, Picker};
 use settings::{Edit, ListAnswer};
 use steps::{Badge, Card, StepsCx, StepsEvent};
@@ -41,6 +41,9 @@ use steps::{Badge, Card, StepsCx, StepsEvent};
 const UNDO: usize = 200;
 const SETTLE: Duration = Duration::from_millis(300);
 const MERGE: Duration = Duration::from_millis(1500);
+
+/// The least the three columns get: what people see, what it does, the settings.
+const LEAST: [f32; 3] = [220.0, 260.0, 220.0];
 
 /// What's selected.
 #[derive(Clone, PartialEq)]
@@ -96,8 +99,9 @@ pub struct Maker {
     untidy: bool,
     /// A card to bring into view (one just added or moved).
     scroll_to: Option<StepAt>,
-    /// Where the window column is (the picker opens over it).
-    left_rect: egui::Rect,
+    /// How wide the columns at the sides are, where the window has the room.
+    window_width: f32,
+    settings_width: f32,
     pub done: bool,
 }
 
@@ -164,7 +168,8 @@ impl Maker {
             was_typing: false,
             message: None,
             untidy,
-            left_rect: egui::Rect::NOTHING,
+            window_width: 460.0,
+            settings_width: 340.0,
             scroll_to: None,
             done: false,
         };
@@ -811,21 +816,31 @@ impl Maker {
         let frame = egui::Frame::new()
             .fill(ui.visuals().panel_fill)
             .inner_margin(egui::Margin::symmetric(12, 10));
-        egui::Panel::left("maker-window")
-            .resizable(true)
-            .default_size(460.0)
-            .min_size(300.0)
-            .frame(frame)
-            .show(ui, |ui| {
-                self.left_rect = ui.max_rect();
-                self.window_column(ui);
-            });
-        egui::Panel::right("maker-settings")
-            .resizable(true)
-            .default_size(340.0)
-            .min_size(260.0)
-            .frame(frame)
-            .show(ui, |ui| {
+        // Each side gives way to the steps between them, down to a share of a small window.
+        let [least_window, least_steps, least_settings] = LEAST;
+        let all = ui.available_width();
+        let most = (all - self.settings_width - least_steps).max(all * 0.36);
+        let mut width = self.window_width;
+        fit::side_panel(
+            ui,
+            fit::Side::Left,
+            "maker-window",
+            &mut width,
+            (least_window, most),
+            Some(frame),
+            |ui| self.window_column(ui),
+        );
+        self.window_width = width;
+        let most = ui.available_width() - least_steps;
+        let mut width = self.settings_width;
+        fit::side_panel(
+            ui,
+            fit::Side::Right,
+            "maker-settings",
+            &mut width,
+            (least_settings, most),
+            Some(frame),
+            |ui| {
                 column_head(
                     ui,
                     "SETTINGS",
@@ -864,20 +879,16 @@ impl Maker {
                                 let numbers = self.numbers();
                                 let conflicts = self.control_conflicts(doc, id);
                                 settings::control(
-                                    ui,
-                                    doc,
-                                    id,
-                                    &step_name,
-                                    &numbers,
-                                    &conflicts,
-                                    &mut edits,
+                                    ui, doc, id, &step_name, &numbers, &conflicts, &mut edits,
                                 )
                             }
                             Some(Sel::Item(p)) => settings::item(ui, doc, p, &mut edits),
                             None => settings::tool(ui, doc, &mut edits),
                         }
                     });
-            });
+            },
+        );
+        self.settings_width = width;
         egui::CentralPanel::default()
             .frame(frame)
             .show(ui, |ui| self.steps_column(ui, &problems));
@@ -897,6 +908,10 @@ impl Maker {
             .fill(ui.visuals().panel_fill)
             .inner_margin(egui::Margin::symmetric(12, 8));
         egui::Panel::top("maker-bar").frame(frame).show(ui, |ui| {
+            // The name gives way to the buttons in a small window, and the note about the
+            // layout goes to Save's help.
+            let bar = ui.available_width();
+            let tidy = "Saving will tidy this file's layout.";
             ui.horizontal(|ui| {
                 // The tool's name.
                 let mut name = self
@@ -912,7 +927,7 @@ impl Maker {
                     .add(
                         egui::TextEdit::singleline(&mut name)
                             .font(egui::TextStyle::Heading)
-                            .desired_width(260.0)
+                            .desired_width((bar - 500.0).clamp(140.0, 260.0))
                             .hint_text("Name of the tool"),
                     )
                     .on_hover_text("The tool's name: its window's title")
@@ -934,12 +949,8 @@ impl Maker {
                 }
                 if self.unsaved() {
                     ui.label(RichText::new("● not saved").color(ui.visuals().warn_fg_color));
-                } else if self.untidy {
-                    ui.label(
-                        RichText::new("Saving will tidy this file's layout.")
-                            .small()
-                            .weak(),
-                    );
+                } else if self.untidy && bar > 900.0 {
+                    ui.label(RichText::new(tidy).small().weak());
                 }
                 ui.separator();
                 if ui
@@ -1012,18 +1023,23 @@ impl Maker {
                             ui.close();
                         }
                     });
-                    if ui
+                    let save = ui
                         .button(RichText::new("Save").strong())
-                        .on_hover_text("Ctrl+S")
-                        .clicked()
-                    {
+                        .on_hover_text("Ctrl+S");
+                    let save = if self.untidy {
+                        save.on_hover_text(tidy)
+                    } else {
+                        save
+                    };
+                    if save.clicked() {
                         self.save();
-                    }
-                    if let Some(m) = &self.message {
-                        ui.label(RichText::new(m).color(ui.visuals().error_fg_color));
                     }
                 });
             });
+            // On lines of its own: it can be long, and would run over the buttons.
+            if let Some(m) = &self.message {
+                ui.label(RichText::new(m).color(ui.visuals().error_fg_color));
+            }
         });
     }
 
@@ -1054,7 +1070,7 @@ impl Maker {
         egui::ScrollArea::both()
             .id_salt("maker-window-scroll")
             .auto_shrink([false, false])
-            .max_height(ui.available_height() - 40.0)
+            .max_height((ui.available_height() - 40.0).max(0.0))
             .show(ui, |ui| match &self.form {
                 Some(form) => {
                     egui::Frame::group(ui.style())
@@ -1204,7 +1220,11 @@ impl Maker {
                     let on = self.shown == *id;
                     let r = match numbers.get(id) {
                         Some(n) => {
-                            theme::selectable(ui, on, (number_text(ui, *n), RichText::new(label)))
+                            {
+                                // A long label wraps, not its number.
+                                let label = RichText::new(label).atom_shrink(true);
+                                theme::selectable(ui, on, (number_text(ui, *n), label))
+                            }
                         }
                         None => theme::selectable(ui, on, label.as_str()),
                     };
@@ -1532,16 +1552,24 @@ impl Maker {
             .open(&mut open)
             .collapsible(false)
             .default_width(420.0)
+            .default_height(0.0)
             .show(ui.ctx(), |ui| {
-                for (msg, sel) in problems {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("●").color(ui.visuals().error_fg_color));
-                        ui.label(msg);
-                        if sel.is_some() && ui.button("Show me").clicked() {
-                            pick = sel.clone();
+                // As high as the list, up to most of the window's height.
+                let most = ui.ctx().content_rect().height() * 0.7;
+                egui::ScrollArea::vertical()
+                    .max_height(most)
+                    .min_scrolled_height(most)
+                    .show(ui, |ui| {
+                        for (msg, sel) in problems {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("●").color(ui.visuals().error_fg_color));
+                                ui.label(msg);
+                                if sel.is_some() && ui.button("Show me").clicked() {
+                                    pick = sel.clone();
+                                }
+                            });
                         }
                     });
-                }
             });
         if let Some(s) = pick {
             if let Sel::Step(at) = &s {
@@ -1598,18 +1626,19 @@ impl Maker {
             ),
         };
         let mut chosen = None;
-        egui::Modal::new(egui::Id::new("maker-question")).show(ui.ctx(), |ui| {
-            ui.set_max_width(420.0);
-            ui.label(text);
-            theme::gap(ui);
-            ui.horizontal(|ui| {
+        fit::dialog(
+            ui.ctx(),
+            "maker-question",
+            420.0,
+            |ui| ui.label(text),
+            |ui| {
                 for (i, b) in buttons.iter().enumerate() {
                     if ui.button(*b).clicked() {
                         chosen = Some(i);
                     }
                 }
-            });
-        });
+            },
+        );
         let Some(i) = chosen else { return };
         match self.asking.take() {
             Some(Asking::Leave) => match i {
@@ -1741,6 +1770,100 @@ fn layout_spans(config: &config::Config) -> Vec<(config::NodePath, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::ui::small_windows::{narrow_tool, tool_file, window, Screen};
+
+    fn maker(name: &str) -> Maker {
+        let text = narrow_tool();
+        Maker::new(tool_file(name, &text), text, None, BTreeMap::new(), None)
+    }
+
+    /// The editor at its least size and at a common one, with long names: every column shows
+    /// its content, whatever is selected or open.
+    #[test]
+    fn small_windows() {
+        type Set = fn(&mut Maker);
+        fn at() -> StepAt {
+            StepAt {
+                steps: "start".into(),
+                before: false,
+                index: 1,
+            }
+        }
+        // What's opened, and what must be all in view with it.
+        let cases: [(&str, Set, &[&str]); 9] = [
+            ("plain", |_| {}, &["Save", "SETTINGS"]),
+            (
+                "step",
+                |m| m.sel = Some(Sel::Step(at())),
+                &["Save", "SETTINGS", "Name on its card"],
+            ),
+            (
+                "control",
+                |m| m.sel = Some(Sel::Control("branch".into())),
+                &["Save", "SETTINGS"],
+            ),
+            (
+                "choices",
+                |m| m.sel = Some(Sel::Control("mode".into())),
+                &["Save", "SETTINGS"],
+            ),
+            (
+                "message",
+                |m| {
+                    let steps = [
+                        "Optimize only the models that the audit said need fixing",
+                        "Show the folder with the results in it",
+                        "Copy the results",
+                    ];
+                    m.say_forgotten("What it found", &steps.map(String::from))
+                },
+                &["Save", "SETTINGS"],
+            ),
+            (
+                "picker",
+                |m| m.picker = Some(Picker::new(at(), true)),
+                &["Add step"],
+            ),
+            (
+                "fixes",
+                |m| {
+                    m.fixes_open = true;
+                    let wrong = m
+                        .text
+                        .replace("review3d.audit \"audit\"", "review3d.adit \"audit\"");
+                    m.apply(wrong, None);
+                },
+                &["Save"],
+            ),
+            ("text", |m| m.text_open = true, &["Save"]),
+            (
+                "asking",
+                |m| m.asking = Some(Asking::Leave),
+                &["Save", "Keep editing"],
+            ),
+        ];
+        for (name, set, whole) in cases {
+            for size in [(720.0, 400.0), (1280.0, 820.0)] {
+                let mut s = Screen::new(size);
+                let mut m = maker("maker");
+                set(&mut m);
+                let shown = s.settle(|ui| window(ui, |ui| m.ui(ui)));
+                s.save(&shown, &format!("maker-{name}-{}x{}", size.0, size.1));
+                whole.iter().for_each(|w| shown.whole(w));
+                shown.nothing_cut(&[
+                    // The name and card fields.
+                    "Audit and optimize the outdoor",
+                    "Optimize only the models",
+                    // In the window's column, which scrolls sideways.
+                    "Audit every FBX",
+                    "Browse…",
+                    "feature/a-very-long",
+                ]);
+            }
+        }
+    }
+
     /// Everything the new editor and the home screen say is in plain words (N19): no string in
     /// their code holds a developer word, except names that are the file format's own.
     #[test]

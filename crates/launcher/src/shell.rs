@@ -34,8 +34,9 @@ use crate::gfx::{self, Gpu, PaintJob};
 /// Layout passes allowed before the first frame is drawn anyway.
 const MAX_SETTLE_PASSES: usize = 3;
 
-/// The smallest the user may make the window (logical px).
-const MIN_SIZE: LogicalSize<f64> = LogicalSize::new(320.0, 200.0);
+/// What the taskbar, or the menu bar and the Dock, take of the screen's height (logical px, about):
+/// a window that fits its content leaves them room.
+const SCREEN_EDGE: f64 = 96.0;
 
 pub struct Shell {
     app: App,
@@ -73,6 +74,8 @@ struct Win {
     size: PhysicalSize<u32>,
     /// Sizes Launcher asked for whose `Resized` may still come. Any other change is the user's.
     asked: Vec<PhysicalSize<u32>>,
+    /// The smallest size the window was last given (logical px).
+    min_size: (f64, f64),
 }
 
 impl Shell {
@@ -126,11 +129,12 @@ impl Shell {
     fn create_window(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         let (rect, maximized) = self.app.placement();
         let (lw, lh) = self.app.default_size();
+        let min_size = self.app.min_size();
         let mut attrs = Window::default_attributes()
             .with_title(self.app.title())
             .with_visible(false)
             .with_resizable(true)
-            .with_min_inner_size(MIN_SIZE)
+            .with_min_inner_size(LogicalSize::<f64>::from(min_size))
             .with_window_icon(crate::os::window_icon());
         // Linux: the desktop finds the window's icon and name through its `.desktop` file.
         #[cfg(target_os = "linux")]
@@ -149,7 +153,16 @@ impl Shell {
             el.create_window(attrs)
                 .map_err(|e| format!("could not create the window: {e}"))?,
         );
-        if rect.is_none() || !title_bar_visible(&window) {
+        let lost = !title_bar_visible(&window);
+        // A size remembered from a larger screen that's gone: no larger than this one.
+        if rect.is_some() && (lost || window.available_monitors().count() == 1) {
+            let have = window.inner_size();
+            let fits = on_screen(&window, have);
+            if fits != have {
+                let _ = window.request_inner_size(fits);
+            }
+        }
+        if rect.is_none() || lost {
             center_on_monitor(&window);
         }
         if maximized {
@@ -188,7 +201,7 @@ impl Shell {
         self.gpu = Some(gpu);
         self.app.begin(&self.ctx, self.proxy.clone());
         window.set_title(&self.app.title());
-        set_resizable(&window, self.app.resizable());
+        set_resizable(&window, self.app.resizable(), min_size);
         self.sync_os(&window);
         self.win = Some(Win {
             window: window.clone(),
@@ -198,6 +211,7 @@ impl Shell {
             normal_rect: rect,
             size: window.inner_size(),
             asked: Vec::new(),
+            min_size,
         });
 
         // The first frame, while hidden: lay out, draw, present, then show.
@@ -306,14 +320,28 @@ impl Shell {
         if w.window.is_maximized() {
             return false;
         }
-        let want =
-            LogicalSize::new(lw as f64, lh as f64).to_physical::<u32>(w.window.scale_factor());
+        // Whole pixels, no fewer than it asks for: a window a fraction short of its content
+        // would scroll. And no larger than the screen, where the content scrolls instead.
+        let k = w.window.scale_factor();
+        let px = |v: f32| (v as f64 * k).ceil() as u32;
+        let want = on_screen(&w.window, PhysicalSize::new(px(lw), px(lh)));
         let have = w.window.inner_size();
         if want.width.abs_diff(have.width) <= 1 && want.height.abs_diff(have.height) <= 1 {
             return false;
         }
         self.ask_size(want);
         true
+    }
+
+    /// Tell the OS the smallest size the content can be used at, when it changes (the editor and
+    /// the log need more than a form).
+    fn apply_min_size(&mut self) {
+        let min = self.app.min_size();
+        if let Some(w) = self.win.as_mut().filter(|w| w.min_size != min) {
+            w.min_size = min;
+            w.window
+                .set_min_inner_size(Some(LogicalSize::<f64>::from(min)));
+        }
     }
 
     /// Resize the window, remembering that this size is Launcher's doing, not the user's.
@@ -354,6 +382,8 @@ impl Shell {
 
     fn frame(&mut self) {
         if let Some(out) = self.run_pass() {
+            // Before any resize: Windows holds the window to it.
+            self.apply_min_size();
             let resized = self.apply_fit_size();
             self.paint(out);
             if resized {
@@ -374,7 +404,7 @@ impl Shell {
                 w.window.set_title(&title);
             }
             if w.window.is_resizable() != resizable {
-                set_resizable(&w.window, resizable);
+                set_resizable(&w.window, resizable, w.min_size);
             }
             match request {
                 Some(WindowRequest::Close) => self.exit_requested = true,
@@ -382,6 +412,7 @@ impl Shell {
                 Some(WindowRequest::Size(lw, lh)) => {
                     let want = LogicalSize::new(lw as f64, lh as f64)
                         .to_physical::<u32>(w.window.scale_factor());
+                    let want = on_screen(&w.window, want);
                     let have = w.window.inner_size();
                     if !w.window.is_maximized()
                         && (want.width > have.width || want.height > have.height)
@@ -396,8 +427,16 @@ impl Shell {
             }
         }
         if let Some(size) = grow {
+            // Where it goes, worked out before it grows: the size arrives later on Windows.
+            let to = self
+                .win
+                .as_ref()
+                .and_then(|w| position_on_screen(&w.window, size));
             self.ask_size(size);
             if let Some(w) = &self.win {
+                if let Some(to) = to {
+                    w.window.set_outer_position(to);
+                }
                 w.window.request_redraw();
             }
         }
@@ -596,12 +635,66 @@ impl ApplicationHandler<AppEvent> for Shell {
 /// Let the user resize the window, or not. Wayland: winit 0.30 makes a window fixed by setting
 /// its stored min and max sizes to its current size, and making it resizable again only
 /// re-applies those, so it stays fixed (L6.6); give it its own limits back.
-fn set_resizable(window: &Window, resizable: bool) {
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn set_resizable(window: &Window, resizable: bool, min_size: (f64, f64)) {
     window.set_resizable(resizable);
     #[cfg(target_os = "linux")]
     if resizable {
-        window.set_min_inner_size(Some(MIN_SIZE));
+        window.set_min_inner_size(Some(LogicalSize::<f64>::from(min_size)));
         window.set_max_inner_size(None::<LogicalSize<f64>>);
+    }
+}
+
+/// `size` (the content's), or as much of it as the window's screen has room for: the title bar and
+/// the OS's own bars take some.
+fn on_screen(window: &Window, size: PhysicalSize<u32>) -> PhysicalSize<u32> {
+    let Some(monitor) = window.current_monitor() else {
+        return size;
+    };
+    let (screen, outer, inner) = (monitor.size(), window.outer_size(), window.inner_size());
+    let edge = (SCREEN_EDGE * window.scale_factor()) as u32;
+    let title = outer.height.saturating_sub(inner.height);
+    // A screen that says it's tiny (or nothing at all) is not to be believed.
+    if screen.width < 320 || screen.height < 200 + edge + title {
+        return size;
+    }
+    PhysicalSize::new(
+        size.width.min(screen.width),
+        size.height.min(screen.height - edge - title),
+    )
+}
+
+/// Where a window about to have this size goes to stay on its screen: left or up, no further than
+/// it has to. None where it is.
+fn position_on_screen(window: &Window, size: PhysicalSize<u32>) -> Option<PhysicalPosition<i32>> {
+    let at = window.outer_position().ok()?;
+    let monitor = window.current_monitor()?;
+    let (outer, inner) = (window.outer_size(), window.inner_size());
+    let frame = |o: u32, i: u32| o.saturating_sub(i) as i32;
+    let (origin, screen) = (monitor.position(), monitor.size());
+    let edge = (SCREEN_EDGE / 2.0 * window.scale_factor()) as i32;
+    let to = PhysicalPosition::new(
+        keep_within(
+            at.x,
+            size.width as i32 + frame(outer.width, inner.width),
+            (origin.x, origin.x + screen.width as i32),
+        ),
+        keep_within(
+            at.y,
+            size.height as i32 + frame(outer.height, inner.height),
+            (origin.y + edge, origin.y + screen.height as i32 - edge),
+        ),
+    );
+    (to != at).then_some(to)
+}
+
+/// Where something `size` long that starts at `at` starts once it ends inside `(from, to)`. It
+/// only moves back, to `from` at most.
+fn keep_within(at: i32, size: i32, (from, to): (i32, i32)) -> i32 {
+    if at + size <= to {
+        at
+    } else {
+        (to - size).max(from).min(at)
     }
 }
 
@@ -634,4 +727,23 @@ fn center_on_monitor(window: &Window) {
     let x = m_pos.x + (m_size.width as i32 - outer.width as i32) / 2;
     let y = m_pos.y + (m_size.height as i32 - outer.height as i32) / 3;
     window.set_outer_position(PhysicalPosition::new(x.max(m_pos.x), y.max(m_pos.y)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_within;
+
+    #[test]
+    fn a_window_that_grows_past_the_screen_moves_back_just_enough() {
+        // Room for it: it stays.
+        assert_eq!(keep_within(100, 500, (0, 1000)), 100);
+        // Past the end: back until it ends there.
+        assert_eq!(keep_within(700, 500, (0, 1000)), 500);
+        // Longer than the screen: from its start.
+        assert_eq!(keep_within(300, 1500, (0, 1000)), 0);
+        // A second screen, to the left of the first.
+        assert_eq!(keep_within(-300, 500, (-1000, 0)), -500);
+        // Already before the start: never pushed forward.
+        assert_eq!(keep_within(-50, 1500, (0, 1000)), -50);
+    }
 }

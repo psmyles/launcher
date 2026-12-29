@@ -34,12 +34,18 @@ use crate::app::{AppEvent, WindowRequest};
 use crate::console::{SharedTerm, TermModel};
 use crate::ui::form::{shown_controls, FormCx, FormEvent, FormUi};
 use crate::ui::run::{RunInputs, RunRequest, RunView, StepView};
-use crate::ui::theme;
+use crate::ui::{fit, theme};
 
 /// The log beside the window: its width, and the least height it needs.
 const RUN_PANEL: (f32, f32) = (520.0, 480.0);
 /// The editor's.
 const EDITOR_SIZE: (f32, f32) = (1280.0, 820.0);
+/// The smallest the user may make the window while the editor or the log shows.
+const EDITOR_MIN: (f64, f64) = (720.0, 400.0);
+const LOG_MIN: (f64, f64) = (600.0, 300.0);
+/// The least the form's side of the window gets while the log shows, and the least the log does.
+const FORM_LEAST: f32 = 200.0;
+const LOG_LEAST: f32 = 300.0;
 /// The least a table filling the window's height shrinks to (logical px).
 const TABLE_LEAST: f32 = 96.0;
 
@@ -60,7 +66,8 @@ pub struct Document {
     /// The text on disk the current state came from (a change reloads only when it differs).
     disk_text: Option<String>,
     _watcher: Option<FileWatcher>,
-    proxy: EventLoopProxy<AppEvent>,
+    /// The window's event loop (none in tests: nothing is evaluated, no dialogs open).
+    proxy: Option<EventLoopProxy<AppEvent>>,
     /// The file carries a download mark and hasn't been trusted: nothing is evaluated.
     untrusted: Option<Mark>,
     token: Option<Trusted>,
@@ -139,7 +146,7 @@ impl Document {
         sets: Vec<(String, String)>,
         remembered: BTreeMap<String, Stored>,
         filled: BTreeMap<String, Vec<String>>,
-        proxy: EventLoopProxy<AppEvent>,
+        proxy: Option<EventLoopProxy<AppEvent>>,
     ) -> Document {
         let path = launcher_core::paths::absolute(&path);
         launcher_core::recent::add(&path);
@@ -147,7 +154,9 @@ impl Document {
         let disk_text = std::fs::read_to_string(&path).ok();
         let p = proxy.clone();
         let watcher = FileWatcher::start(&path, move || {
-            let _ = p.send_event(AppEvent::FileChanged);
+            if let Some(p) = &p {
+                let _ = p.send_event(AppEvent::FileChanged);
+            }
         })
         .map_err(|e| launcher_core::log_warn!("{e}"))
         .ok();
@@ -260,7 +269,9 @@ impl Document {
         let Some(config) = self.config() else { return };
         let proxy = self.proxy.clone();
         let t = EvalThread::start((*config).clone(), Arc::new(RealEffects), token, move |r| {
-            let _ = proxy.send_event(AppEvent::Eval(Box::new(r)));
+            if let Some(p) = &proxy {
+                let _ = p.send_event(AppEvent::Eval(Box::new(r)));
+            }
         });
         let base = self
             .form
@@ -419,7 +430,7 @@ impl Document {
             text,
             self.token,
             self.env.clone(),
-            Some(self.proxy.clone()),
+            self.proxy.clone(),
         ));
         self.request = Some(WindowRequest::Size(EDITOR_SIZE.0, EDITOR_SIZE.1));
     }
@@ -570,6 +581,18 @@ impl Document {
         let width = w.width.unwrap_or(self.size.0);
         let height = w.height.unwrap_or(self.size.1);
         (width > 0.0 && height > 0.0).then_some((width, height))
+    }
+
+    /// The smallest the user may make the window (logical px): the editor's columns and the log
+    /// beside the form need more than a form, which scrolls.
+    pub fn min_size(&self) -> (f64, f64) {
+        if self.editor.is_some() {
+            EDITOR_MIN
+        } else if self.log_shown() {
+            LOG_MIN
+        } else {
+            crate::app::MIN_SIZE
+        }
     }
 
     /// Whether the user may resize the window.
@@ -759,36 +782,22 @@ impl Document {
             // The window's margin on both sides of the line between them.
             let margin = theme::extras(ui).margin as i8;
             // Resizing the window resizes the log; the form keeps its width until its edge is
-            // dragged. egui keeps a panel's width itself, clamped to the window, and the first
-            // frame comes before the window grows for the log: so the width is ours, given to
-            // the panel each frame, and only a drag changes it.
-            let id = egui::Id::new("form-panel");
-            let rect = ui.max_rect();
-            ui.ctx().data_mut(|d| {
-                d.insert_persisted(
-                    id,
-                    egui::PanelState {
-                        outer_rect: egui::Rect::from_min_size(
-                            rect.min,
-                            egui::vec2(self.form_width, rect.height()),
-                        ),
-                    },
-                )
-            });
-            let max = (ui.available_width() - 360.0).max(200.0);
-            let form = egui::Panel::left(id)
-                .resizable(true)
-                .size_range(200.0..=max)
-                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            // dragged.
+            let most = ui.available_width() - LOG_LEAST;
+            let mut width = self.form_width;
+            fit::side_panel(
+                ui,
+                fit::Side::Left,
+                "form-panel",
+                &mut width,
+                (FORM_LEAST, most),
+                Some(egui::Frame::NONE.inner_margin(egui::Margin {
                     right: margin,
                     ..Default::default()
-                }))
-                .show(ui, |ui| self.main_ui(ui));
-            let resize = id.with("__resize");
-            let ctx = ui.ctx();
-            if ctx.is_being_dragged(resize) || ctx.drag_stopped_id() == Some(resize) {
-                self.form_width = form.response.rect.width();
-            }
+                })),
+                |ui| self.main_ui(ui),
+            );
+            self.form_width = width;
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -829,6 +838,35 @@ impl Document {
             self.open_editor();
             return;
         }
+        // The form, in the whole window (its margins too, so the scroll bars sit at the window's
+        // edge). It scrolls where the window is smaller than it: the person made it so, the tool
+        // set its size, or the screen has no room for it.
+        let inside = ui.max_rect();
+        let whole = inside.expand(margin).intersect(ui.clip_rect());
+        let around = egui::Margin {
+            left: (inside.left() - whole.left()) as i8,
+            right: (whole.right() - inside.right()) as i8,
+            top: (inside.top() - whole.top()) as i8,
+            bottom: (whole.bottom() - inside.bottom()) as i8,
+        };
+        if !self.log_shown() {
+            self.window_size = (
+                inside.width() + 2.0 * margin,
+                inside.height() + 2.0 * margin,
+            );
+        }
+        let mut view = ui.new_child(egui::UiBuilder::new().max_rect(whole).id_salt("form"));
+        egui::ScrollArea::both()
+            .content_margin(around)
+            .auto_shrink([false, false])
+            .show(&mut view, |ui| self.form_ui(ui));
+        ui.advance_cursor_after_rect(inside);
+        self.ask_ui(ui);
+    }
+
+    /// What the window shows: the form, or why it can't show yet.
+    fn form_ui(&mut self, ui: &mut egui::Ui) {
+        let room = ui.available_height();
         let name = file_name(&self.path);
         let top = ui.cursor().min;
         let mut need_w = 0.0;
@@ -882,7 +920,7 @@ impl Document {
                             theme::extras(ui).callout_padding as i8,
                         ))
                         .show(ui, |ui| {
-                            ui.set_max_width(480.0);
+                            ui.set_max_width(ui.available_width().min(480.0));
                             ui.label(
                                 RichText::new(format!("{name} {}.", mark.describe()))
                                     .color(ui.visuals().warn_fg_color)
@@ -1026,20 +1064,16 @@ impl Document {
         }
         let height = ui.cursor().min.y - top.y;
         let margin = theme::extras(ui).margin;
+        // Whole numbers, so the window is never a part of one short, which would scroll.
         self.size = (
-            need_w.max(260.0) + 2.0 * margin,
-            height.max(40.0) + 2.0 * margin,
+            need_w.max(260.0).ceil() + 2.0 * margin,
+            height.max(40.0).ceil() + 2.0 * margin,
         );
-        if !self.log_shown() {
-            let r = ui.max_rect();
-            self.window_size = (r.width() + 2.0 * margin, r.height() + 2.0 * margin);
-        }
         // The window's height isn't the content's: the first table takes what's left over (or
         // gives up what's missing) next frame, so the form ends at the window's bottom edge.
         if !fill {
             self.table_fill = None;
         } else if let Some(used) = table_used {
-            let room = ui.max_rect().bottom() - top.y;
             let want = (used + room - height).max(TABLE_LEAST).round();
             if self.table_fill.is_none_or(|h| (h - want).abs() > 0.5) {
                 self.table_fill = Some(want);
@@ -1049,7 +1083,6 @@ impl Document {
         for e in events {
             self.on_form_event(e);
         }
-        self.ask_ui(ui);
     }
 
     fn run_ui(&mut self, ui: &mut egui::Ui) {
@@ -1270,7 +1303,9 @@ impl Document {
         };
         let title = c.label.clone().unwrap_or_else(|| c.id.clone());
         let control = id.to_string();
-        let proxy = self.proxy.clone();
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
         let _ = std::thread::Builder::new()
             .name("browse".into())
             .spawn(move || {
@@ -1313,15 +1348,16 @@ impl Document {
                 "Keep editing",
             ),
         };
-        let modal = egui::Modal::new(egui::Id::new("document-question")).show(ui.ctx(), |ui| {
-            ui.set_max_width(420.0);
-            ui.label(text);
-            theme::gap(ui);
-            ui.horizontal(|ui| {
+        let modal = fit::dialog(
+            ui.ctx(),
+            "document-question",
+            420.0,
+            |ui| ui.label(text),
+            |ui| {
                 yes = ui.button(yes_text).clicked();
                 no = ui.button(no_text).clicked();
-            });
-        });
+            },
+        );
         if modal.should_close() {
             no = true;
         }
@@ -1469,6 +1505,119 @@ fn ago(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::small_windows::{narrow_tool, tool_file, window, Screen};
+
+    fn document(name: &str, text: &str) -> Document {
+        Document::open(
+            tool_file(name, text),
+            Vec::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            None,
+        )
+    }
+
+    /// Everything a tool's window can show over or beside the form, with long names and paths, at
+    /// its least size and at a common one.
+    #[test]
+    fn small_windows() {
+        let text = narrow_tool();
+        let small = [(320.0, 200.0), (640.0, 480.0)];
+        let draw = |s: &mut Screen, d: &mut Document, name: &str| {
+            let shown = s.settle(|ui| window(ui, |ui| d.ui(ui)));
+            s.save(&shown, &format!("doc-{name}"));
+            shown
+        };
+        let until = |done: &dyn Fn() -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        // The log beside the form, after a preview.
+        for size in [LOG_MIN, (1100.0, 560.0)] {
+            let mut s = Screen::new((size.0 as f32, size.1 as f32));
+            let mut d = document("log", &text);
+            draw(&mut s, &mut d, "log");
+            d.start_run("start", true, None);
+            until(&|| !d.running());
+            let shown = draw(&mut s, &mut d, &format!("log-{}", size.0));
+            shown.nothing_cut(&[]);
+        }
+        for size in small {
+            let name = |n: &str| format!("{n}-{}", size.0);
+            // A run's question.
+            let long = "This deletes everything in /Users/someone/Library/CloudStorage/Company \
+                        Shared Drive/Projects and cannot be undone. "
+                .repeat(8);
+            let ask = format!(
+                r#"tool "Ask" format=2
+                window {{ text "a" label="Name of the thing"; button "go" label="Go"; }}
+                steps "go" {{
+                    ask-tell.yes-or-no "q" text="{long}" yes="Yes, delete every one of them now" no="No, keep all of them as they are"
+                }}"#
+            );
+            let mut s = Screen::new(size);
+            let mut d = document("ask", &ask);
+            assert!(d.problems().is_empty(), "{:?}", d.problems());
+            draw(&mut s, &mut d, "ask");
+            d.start_run("go", false, None);
+            until(&|| d.run.as_ref().unwrap().asking());
+            let shown = draw(&mut s, &mut d, &name("question"));
+            shown.whole("Yes, delete every one of them now");
+            shown.whole("No, keep all of them as they are");
+            d.stop();
+            // The window's own question.
+            let mut s = Screen::new(size);
+            let mut d = document("close", &text);
+            d.asking = Some(Asking::Close);
+            let shown = draw(&mut s, &mut d, &name("close"));
+            shown.whole("Stop and close");
+            shown.whole("Keep running");
+            shown.nothing_cut(&[]);
+            // A file from somewhere else.
+            let mut s = Screen::new(size);
+            let runs = r#"steps "other" {
+                core.run "r" program="/Applications/Some App With A Long Name.app/Contents/MacOS/Some App With A Long Name""#;
+            let mut d = document("trust", &text.replace("steps \"other\" {", runs));
+            d.untrusted = Some(Mark::Quarantine);
+            let shown = draw(&mut s, &mut d, &name("trust"));
+            shown.nothing_cut(&[]);
+            // Problems.
+            let mut s = Screen::new(size);
+            let mut d = document("problems", &text);
+            d.errors = vec![
+                "branch: this list couldn't be worked out because the program that lists \
+                 branches isn't on this computer, or isn't on the PATH: /opt/homebrew/bin/git"
+                    .into(),
+            ];
+            d.run_error = Some(
+                "Another run of this tool is going, started from \
+                 /Users/someone/Library/CloudStorage/Company Shared Drive/Projects"
+                    .into(),
+            );
+            let shown = draw(&mut s, &mut d, &name("problems"));
+            shown.nothing_cut(&[]);
+        }
+        // A first-format file, and the first editor.
+        for size in [EDITOR_MIN, (1280.0, 820.0)] {
+            let old = include_str!("../../../../examples/unity-build/unity-build-macos.launcher");
+            let mut s = Screen::new((size.0 as f32, size.1 as f32));
+            let mut d = document("old", old);
+            let shown = draw(&mut s, &mut d, &format!("old-{}", size.0));
+            shown.nothing_cut(&[]);
+            d.open_editor();
+            let shown = draw(&mut s, &mut d, &format!("old-editor-{}", size.0));
+            for button in ["Save", "Done", "Add", "Duplicate", "Delete", "↑", "↓"] {
+                shown.whole(button);
+            }
+            // Its properties, beside the outline.
+            let shown = s.click(&shown, "folder \"project\"", |ui| window(ui, |ui| d.ui(ui)));
+            s.save(&shown, &format!("doc-old-props-{}", size.0));
+            shown.whole("Done");
+            shown.whole("folder");
+        }
+    }
 
     fn action(after: After, exit_code: Option<i32>) -> Action {
         Action {

@@ -30,7 +30,7 @@ use launcher_core::form::Form;
 use launcher_core::lua::Snapshot;
 use launcher_core::table::{self, Mark};
 
-use crate::ui::theme;
+use crate::ui::{fit, theme};
 
 /// What the user did.
 pub enum FormEvent {
@@ -153,6 +153,9 @@ pub struct FormUi<'a> {
     field_x: f32,
     /// The natural width from the left edge, measured this frame.
     pub need: f32,
+    /// The least the form is laid out in: stretching controls at their narrowest, the rest as
+    /// they are. In a narrower window it keeps this width, and the window scrolls.
+    least: f32,
     pub events: Vec<FormEvent>,
     /// Where each item was drawn (for Pick mode and the selection outline).
     rects: Vec<(NodePath, egui::Rect)>,
@@ -178,6 +181,13 @@ fn page_key(tabs: &NodeRef) -> egui::Id {
 /// The Browse button's width.
 const BROWSE_W: f32 = 76.0;
 
+/// The narrowest text that wraps is squeezed to.
+const LEAST_W: f32 = 120.0;
+/// The narrowest a field that stretches is squeezed to (a path's, beside its Browse button).
+const LEAST_FIELD_W: f32 = 60.0;
+/// The narrowest a row's control naturally is.
+const ROW_FIELD_W: f32 = 120.0;
+
 /// Where a control sits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -201,6 +211,7 @@ impl<'a> FormUi<'a> {
             left: 0.0,
             field_x: 0.0,
             need: 0.0,
+            least: 0.0,
             events: Vec::new(),
             rects: Vec::new(),
             table_buttons: Vec::new(),
@@ -230,9 +241,24 @@ impl<'a> FormUi<'a> {
             });
             self.label_w = widest.ceil();
         }
+        // Never narrower than it can be drawn: controls would run over each other. How narrow
+        // that is comes from the last frame (drawn again at once when it's more than that).
+        let least_id = ui.id().with("form least width");
+        let least = ui.data(|d| d.get_temp::<f32>(least_id)).unwrap_or(0.0);
+        if ui.available_width() < least {
+            ui.set_width(least);
+        }
+        let room = ui.available_width();
         self.left = ui.cursor().min.x;
         self.field_x = self.left + self.gutter(ui) + self.label_w + self.label_gap(ui);
         self.items(ui, &config.layout);
+        let now = self.least.ceil();
+        if now != least {
+            ui.data_mut(|d| d.insert_temp(least_id, now));
+            if now > room || least > room - 1.0 {
+                ui.ctx().request_discard("the form's least width");
+            }
+        }
         self.pick_and_outline(ui);
     }
 
@@ -468,9 +494,16 @@ impl<'a> FormUi<'a> {
         }
     }
 
-    /// Something ends at screen x `right`.
+    /// Something ends at screen x `right`, whatever the window's width.
     fn reach(&mut self, right: f32) {
+        self.reach_or(right, right);
+    }
+
+    /// Something ends at screen x `right` when it has its natural width, and can be squeezed to
+    /// end at `least`.
+    fn reach_or(&mut self, right: f32, least: f32) {
         self.need = self.need.max(right - self.left);
+        self.least = self.least.max(least.min(right) - self.left);
     }
 
     fn items(&mut self, ui: &mut Ui, list: &[Item]) {
@@ -661,13 +694,17 @@ impl<'a> FormUi<'a> {
                 let frame = egui::Frame::group(ui.style())
                     .inner_margin(egui::Margin::same(theme::extras(ui).group_padding as i8));
                 let pad = 10.0 + 1.0;
-                let before = std::mem::take(&mut self.need);
+                let before = (
+                    std::mem::take(&mut self.need),
+                    std::mem::take(&mut self.least),
+                );
                 frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     self.items(ui, items);
                 });
                 // The box's padding on the right counts toward the natural width.
-                self.need = before.max(self.need + pad);
+                self.need = before.0.max(self.need + pad);
+                self.least = before.1.max(self.least + pad);
             }
             Item::Tabs { tabs, node } => {
                 let shown: Vec<&Tab> = tabs
@@ -682,14 +719,24 @@ impl<'a> FormUi<'a> {
                 if sel >= shown.len() {
                     sel = 0;
                 }
-                ui.horizontal(|ui| {
+                // On one line where they fit; the window that fits its content has that much room.
+                let (mut tabs_w, start) = (0.0, ui.cursor().min.x);
+                ui.horizontal_wrapped(|ui| {
                     for (k, t) in shown.iter().enumerate() {
                         let title = self.text(&t.title, &t.node, "title");
-                        if theme::selectable(ui, k == sel, title).clicked() {
+                        let r = theme::selectable(ui, k == sel, title);
+                        let gap = if k > 0 {
+                            ui.spacing().item_spacing.x
+                        } else {
+                            0.0
+                        };
+                        tabs_w += gap + r.rect.width();
+                        if r.clicked() {
                             sel = k;
                         }
                     }
                 });
+                self.reach_or(start + tabs_w, start + LEAST_W);
                 ui.data_mut(|d| d.insert_persisted(id, sel));
                 ui.separator();
                 let area = ui.available_rect_before_wrap();
@@ -705,7 +752,8 @@ impl<'a> FormUi<'a> {
                 let spacing = ui.spacing().item_spacing.x;
                 let gap = self.label_gap(ui);
                 let one = self.label_w + gap + self.field_w;
-                let (left, field_x, need) = (self.left, self.field_x, self.need);
+                let (left, field_x) = (self.left, self.field_x);
+                let widths = (self.need, self.least);
                 ui.columns(n, |cols| {
                     for (k, items) in columns.iter().enumerate() {
                         self.left = cols[k].cursor().min.x;
@@ -713,7 +761,8 @@ impl<'a> FormUi<'a> {
                         self.items(&mut cols[k], items);
                     }
                 });
-                (self.left, self.field_x, self.need) = (left, field_x, need);
+                (self.left, self.field_x) = (left, field_x);
+                (self.need, self.least) = widths;
                 self.reach(left + n as f32 * one + (n - 1) as f32 * spacing);
             }
             Item::Separator { title, node } => {
@@ -749,19 +798,20 @@ impl<'a> FormUi<'a> {
                     NoteStyle::Warning => Some(v.warn_fg_color),
                     NoteStyle::Error => Some(v.error_fg_color),
                 };
+                // On one line if it fits both columns, else wrapped in the width there is.
+                let width = self.label_w + self.label_gap(ui) + self.field_w;
+                let start = ui.cursor().min.x + self.gutter(ui);
+                let one_line = text_width(ui, &t, egui::TextStyle::Body).min(width);
+                self.reach_or(start + one_line, start + LEAST_W);
                 let mut rt = RichText::new(t);
                 if let Some(c) = color {
                     rt = rt.color(c);
                 }
-                let width = self.label_w + self.label_gap(ui) + self.field_w;
                 let gutter = self.gutter(ui);
                 ui.horizontal_top(|ui| {
                     // Text lines up with the controls' labels (after their numbers).
                     ui.add_space(gutter);
-                    ui.scope(|ui| {
-                        ui.set_max_width(ui.available_width().max(width));
-                        ui.add(egui::Label::new(rt).wrap());
-                    });
+                    ui.add(egui::Label::new(rt).wrap());
                 });
             }
         }
@@ -776,17 +826,18 @@ impl<'a> FormUi<'a> {
             self.left,
             self.field_x,
             self.need,
+            self.least,
             self.min_field,
             self.in_row,
         );
-        let mut widest: f32 = 0.0;
+        let mut widest: (f32, f32) = (0.0, 0.0);
         ui.columns(n, |cols| {
             for (k, it) in shown.iter().enumerate() {
                 let col = &mut cols[k];
                 self.left = col.cursor().min.x;
                 self.field_x = self.left;
-                self.need = 0.0;
-                self.min_field = 120.0;
+                (self.need, self.least) = (0.0, 0.0);
+                self.min_field = ROW_FIELD_W;
                 self.in_row = true;
                 match it {
                     Item::Control(i) => {
@@ -794,17 +845,19 @@ impl<'a> FormUi<'a> {
                     }
                     other => self.item(col, other),
                 }
-                widest = widest.max(self.need);
+                widest = (widest.0.max(self.need), widest.1.max(self.least));
             }
         });
         (
             self.left,
             self.field_x,
             self.need,
+            self.least,
             self.min_field,
             self.in_row,
         ) = saved;
-        self.reach(self.left + n as f32 * widest + (n - 1) as f32 * spacing);
+        let all = |one: f32| self.left + n as f32 * one + (n - 1) as f32 * spacing;
+        self.reach_or(all(widest.0), all(widest.1));
     }
 
     /// Where a control's field ends up, and whether it stretches to the form's right edge.
@@ -867,6 +920,7 @@ impl<'a> FormUi<'a> {
         }
         let enabled = self.enabled(c) && !self.cx.locked;
         let start = ui.cursor().min.x;
+        let one_line = self.one_line_width(ui, c);
         let r = ui
             .add_enabled_ui(enabled && !self.cx.pick, |ui| self.widget(ui, c))
             .inner;
@@ -877,16 +931,25 @@ impl<'a> FormUi<'a> {
         }
         let (_, fill) = self.field_width(ui, c);
         if fill_button && !self.in_row {
-            self.reach(self.field_x + self.field_w);
+            // Both columns, or its text when that's longer.
+            let text = start + button_width(ui, c.label.as_deref().unwrap_or(&c.id));
+            self.reach_or(text.max(self.field_x + self.field_w), start + LEAST_W);
         } else {
             // A fill-width control counts at least the field column.
             if matches!(c.width, Width::Fill) {
-                self.reach(start + self.min_field);
+                self.reach_or(
+                    start + self.min_field.max(least_width(ui, c)),
+                    start + least_width(ui, c),
+                );
             }
-            // Unless it stretches to the edge, everything on the line so far (a refresh button
-            // beside a list, say).
-            if !fill {
-                self.reach(ui.min_rect().right());
+            let right = ui.min_rect().right();
+            match one_line {
+                // Options and labels that wrap when they don't fit.
+                Some(w) => self.reach_or(right.max(start + w), start + LEAST_W),
+                // Unless it stretches to the edge, everything on the line so far (a refresh
+                // button beside a list, say).
+                None if !fill => self.reach(right),
+                None => {}
             }
         }
         // A row's first checkbox fills the label column, so the next item starts at the field.
@@ -922,7 +985,8 @@ impl<'a> FormUi<'a> {
         if let Some(p) = self.cx.form.check(&c.id) {
             ui.horizontal(|ui| {
                 self.label_cell(ui, None);
-                ui.label(RichText::new(p).small().color(ui.visuals().error_fg_color));
+                let p = RichText::new(p).small().color(ui.visuals().error_fg_color);
+                ui.add(egui::Label::new(p).wrap());
             });
         }
     }
@@ -957,6 +1021,34 @@ impl<'a> FormUi<'a> {
                 Some((d, l)) => self.text(l, &d.node, "label"),
                 None => o.label.clone().unwrap_or_else(|| o.name.clone()),
             },
+        }
+    }
+
+    /// How wide the options of a radio or a checklist, or a tick box's label, are when none of
+    /// them wraps. None for other controls.
+    fn one_line_width(&self, ui: &Ui, c: &Control) -> Option<f32> {
+        let s = ui.spacing();
+        let (mark, gap) = (s.icon_width + s.icon_spacing, s.item_spacing.x);
+        let wide = |t: &str| mark + text_width(ui, t, egui::TextStyle::Button);
+        let options = |f: fn(f32, f32) -> f32| {
+            let opts = self.cx.form.options(&c.id);
+            let widths = opts
+                .iter()
+                .enumerate()
+                .map(|(i, o)| wide(&self.option_text(c, o, i)));
+            widths.fold(0.0, f)
+        };
+        match &c.kind {
+            ControlKind::Checkbox => Some(wide(c.label.as_deref().unwrap_or_default())),
+            ControlKind::Choice { style, .. } => match style {
+                ChoiceStyle::Radio { horizontal: true } => {
+                    let n = self.cx.form.options(&c.id).len();
+                    Some(options(|a, b| a + b) + n.saturating_sub(1) as f32 * gap)
+                }
+                ChoiceStyle::Radio { .. } | ChoiceStyle::Checklist => Some(options(f32::max)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -1030,18 +1122,25 @@ impl<'a> FormUi<'a> {
                             let mut combo = egui::ComboBox::from_id_salt(("dropdown", &c.id))
                                 .selected_text(shown);
                             if let Some(w) = w {
-                                combo = combo.width(w);
+                                // A long choice is cut short, not the field made wider.
+                                combo = combo.width(w).truncate();
                             }
-                            let r = combo
-                                .show_ui(ui, |ui| {
-                                    for (i, o) in opts.iter().enumerate() {
-                                        let t = self.option_text(c, o, i);
-                                        if ui.selectable_label(Some(i) == idx, t).clicked() {
-                                            picked = Some(o.value.clone());
+                            let show = |ui: &mut Ui| {
+                                combo
+                                    .show_ui(ui, |ui| {
+                                        for (i, o) in opts.iter().enumerate() {
+                                            let t = self.option_text(c, o, i);
+                                            if fit::choice(ui, Some(i) == idx, t).clicked() {
+                                                picked = Some(o.value.clone());
+                                            }
                                         }
-                                    }
-                                })
-                                .response;
+                                    })
+                                    .response
+                            };
+                            let r = match w {
+                                Some(w) => ui.allocate_ui(Vec2::new(w, h), show).inner,
+                                None => show(ui),
+                            };
                             if let Some(v) = picked {
                                 self.set(c, Dyn::Str(v));
                             }
@@ -1059,7 +1158,7 @@ impl<'a> FormUi<'a> {
                                 }
                             };
                             let r = if *horizontal {
-                                ui.horizontal(inner).response
+                                ui.horizontal_wrapped(inner).response
                             } else {
                                 ui.vertical(inner).response
                             };
@@ -1124,7 +1223,13 @@ impl<'a> FormUi<'a> {
             ControlKind::Checkbox => {
                 let mut on = value.truthy();
                 let text = c.label.clone().unwrap_or_default();
-                let r = ui.checkbox(&mut on, text);
+                // A long label goes on under itself where the window is narrower.
+                let r = ui
+                    .scope(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        ui.checkbox(&mut on, text)
+                    })
+                    .inner;
                 if r.changed() {
                     self.set(c, Dyn::Bool(on));
                 }
@@ -1218,7 +1323,8 @@ impl<'a> FormUi<'a> {
                 let mut s = value.to_text();
                 let spacing = ui.spacing().item_spacing.x;
                 let width = w.unwrap_or(self.field_w) - BROWSE_W - spacing;
-                let mut t = egui::TextEdit::singleline(&mut s).desired_width(width.max(60.0));
+                let mut t =
+                    egui::TextEdit::singleline(&mut s).desired_width(width.max(LEAST_FIELD_W));
                 if let Some(p) = placeholder {
                     t = t.hint_text(p.clone());
                 }
@@ -1256,6 +1362,10 @@ impl<'a> FormUi<'a> {
                 };
                 let height = if primary { h + 8.0 } else { h };
                 b = b.min_size(Vec2::new(w.unwrap_or(0.0), height));
+                // One that stretches is as wide as the form at most: long text wraps in it.
+                if fill {
+                    b = b.wrap();
+                }
                 let blocked = self.cx.blocked;
                 let r = ui.add_enabled(blocked.is_none(), b);
                 let r = match blocked {
@@ -1350,7 +1460,7 @@ impl<'a> FormUi<'a> {
         // Its natural width: what it's given, or the form's field column.
         match c.width {
             Width::Px(w) => self.reach(start + w),
-            _ => self.reach(self.field_x + self.field_w),
+            _ => self.reach_or(self.field_x + self.field_w, start + LEAST_W),
         }
         r.response
     }
@@ -1608,6 +1718,24 @@ fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
         .layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
         .size()
         .x
+}
+
+/// How wide a button with this text is.
+fn button_width(ui: &Ui, text: &str) -> f32 {
+    text_width(ui, text, egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x
+}
+
+/// The narrowest a control that stretches is squeezed to.
+fn least_width(ui: &Ui, c: &Control) -> f32 {
+    match &c.kind {
+        ControlKind::File { .. } | ControlKind::Folder { .. } => {
+            LEAST_FIELD_W + ui.spacing().item_spacing.x + BROWSE_W
+        }
+        // The least track, and the number box beside it.
+        ControlKind::Slider { .. } => 130.0,
+        ControlKind::Button { .. } => LEAST_W,
+        _ => LEAST_FIELD_W,
+    }
 }
 
 /// Whether a control's widget takes the width it's given: a row of option buttons, a checklist

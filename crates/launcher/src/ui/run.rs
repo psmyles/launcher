@@ -29,7 +29,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::app::AppEvent;
 use crate::console::{self, SharedTerm};
-use crate::ui::theme;
+use crate::ui::{fit, theme};
 
 /// Repaint pace while output flows.
 const FRAME: Duration = Duration::from_millis(16);
@@ -195,14 +195,16 @@ impl RunState {
 /// The run's side of the window.
 struct WindowRunUi {
     state: Arc<Mutex<RunState>>,
-    proxy: EventLoopProxy<AppEvent>,
+    proxy: Option<EventLoopProxy<AppEvent>>,
     /// The run's title, for the log once it starts.
     title: Option<String>,
 }
 
 impl WindowRunUi {
     fn repaint(&self, after: Duration) {
-        let _ = self.proxy.send_event(AppEvent::Repaint(after));
+        if let Some(p) = &self.proxy {
+            let _ = p.send_event(AppEvent::Repaint(after));
+        }
     }
 
     /// Ask the window and wait for the answer (the run pauses).
@@ -436,7 +438,7 @@ impl RunView {
         resume: Option<Resume>,
         carried: Vec<StepView>,
         log: SharedTerm,
-        proxy: EventLoopProxy<AppEvent>,
+        proxy: Option<EventLoopProxy<AppEvent>>,
     ) -> Result<RunView, String> {
         let dry = inputs.dry.then(|| Arc::new(DryRunEffects::default()));
         let effects: Arc<dyn Effects> = match &dry {
@@ -707,7 +709,14 @@ impl RunView {
             }
         });
         if let Some((RunOutcome::Failed(m), _)) = &s.finished {
-            ui.add(egui::Label::new(RichText::new(m).color(ui.visuals().error_fg_color)).wrap());
+            // What a program printed can be long: it scrolls, and leaves the log its room.
+            egui::ScrollArea::vertical()
+                .id_salt("what went wrong")
+                .max_height((ui.available_height() * 0.4).min(160.0))
+                .show(ui, |ui| {
+                    let m = RichText::new(m).color(ui.visuals().error_fg_color);
+                    ui.add(egui::Label::new(m).wrap());
+                });
         }
         theme::gap_small(ui);
 
@@ -722,69 +731,80 @@ impl RunView {
         // The question the run waits on.
         let mut answer = None;
         if let Some(d) = s.dialog.as_mut() {
-            let modal = egui::Modal::new(egui::Id::new("run-question")).show(ui.ctx(), |ui| {
-                ui.set_max_width(460.0);
-                match &mut d.question {
-                    Question::Message { text, level } => {
-                        let color = match level {
-                            Level::Error => Some(ui.visuals().error_fg_color),
-                            Level::Warning => Some(ui.visuals().warn_fg_color),
-                            _ => None,
-                        };
-                        let mut t = RichText::new(text.as_str());
-                        if let Some(c) = color {
-                            t = t.color(c);
+            let mut enter = false;
+            let modal = {
+                // The body and the buttons both use the question.
+                let q = std::cell::RefCell::new(&mut d.question);
+                fit::dialog(
+                    ui.ctx(),
+                    "run-question",
+                    460.0,
+                    |ui| match &mut **q.borrow_mut() {
+                        Question::Message { text, level } => {
+                            let mut t = RichText::new(text.as_str());
+                            match level {
+                                Level::Error => t = t.color(ui.visuals().error_fg_color),
+                                Level::Warning => t = t.color(ui.visuals().warn_fg_color),
+                                _ => {}
+                            }
+                            ui.label(t);
                         }
-                        ui.label(t);
-                        theme::gap(ui);
-                        if ui.button("OK").clicked() {
-                            answer = Some(Answer::Ok);
+                        Question::Warn { text } => {
+                            let t = RichText::new(text.as_str());
+                            ui.label(t.color(ui.visuals().warn_fg_color));
                         }
-                    }
-                    Question::Warn { text } => {
-                        ui.label(RichText::new(text.as_str()).color(ui.visuals().warn_fg_color));
-                        theme::gap(ui);
-                        if ui.button("Continue").clicked() {
-                            answer = Some(Answer::Ok);
+                        Question::Confirm { text, .. } => {
+                            ui.label(text.as_str());
                         }
-                    }
-                    Question::Confirm { text, yes, no } => {
-                        ui.label(text.as_str());
-                        theme::gap(ui);
-                        ui.horizontal(|ui| {
+                        Question::Ask {
+                            prompt,
+                            answer: text,
+                            password,
+                        } => {
+                            ui.label(prompt.as_str());
+                            let r = ui.add(
+                                egui::TextEdit::singleline(text)
+                                    .password(*password)
+                                    .desired_width(420.0),
+                            );
+                            r.request_focus();
+                            enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        }
+                    },
+                    |ui| match &**q.borrow() {
+                        Question::Message { .. } => {
+                            if ui.button("OK").clicked() {
+                                answer = Some(Answer::Ok);
+                            }
+                        }
+                        Question::Warn { .. } => {
+                            if ui.button("Continue").clicked() {
+                                answer = Some(Answer::Ok);
+                            }
+                        }
+                        Question::Confirm { yes, no, .. } => {
                             if ui.button(yes.as_str()).clicked() {
                                 answer = Some(Answer::Yes);
                             }
                             if ui.button(no.as_str()).clicked() {
                                 answer = Some(Answer::No);
                             }
-                        });
-                    }
-                    Question::Ask {
-                        prompt,
-                        answer: text,
-                        password,
-                    } => {
-                        ui.label(prompt.as_str());
-                        let r = ui.add(
-                            egui::TextEdit::singleline(text)
-                                .password(*password)
-                                .desired_width(420.0),
-                        );
-                        r.request_focus();
-                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        theme::gap(ui);
-                        ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() || enter {
+                        }
+                        Question::Ask { answer: text, .. } => {
+                            if ui.button("OK").clicked() {
                                 answer = Some(Answer::Text(Some(text.clone())));
                             }
                             if ui.button("Cancel").clicked() {
                                 answer = Some(Answer::Text(None));
                             }
-                        });
-                    }
-                }
-            });
+                        }
+                    },
+                )
+            };
+            if let (true, None, Question::Ask { answer: text, .. }) = (enter, &answer, &d.question)
+            {
+                answer = Some(Answer::Text(Some(text.clone())));
+            }
             if modal.should_close() && answer.is_none() {
                 answer = Some(match d.question {
                     Question::Ask { .. } => Answer::Text(None),

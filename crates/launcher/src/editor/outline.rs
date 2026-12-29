@@ -116,7 +116,7 @@ pub fn show(
     };
     let sel_node = selected.and_then(|p| launcher_core::config::edit::node_at(doc, p));
     // Toolbar: Add (into the selection if it holds things, else beside it), and the rest.
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let (parent, index, kinds) = match (selected, sel_node) {
             (Some(p), Some(n)) if holds(n).is_some() => {
                 let count = n.children().map_or(0, |c| c.nodes().len());
@@ -192,8 +192,8 @@ pub fn show(
         }
     }
     ui.separator();
-    egui::ScrollArea::vertical()
-        .auto_shrink([true, false])
+    egui::ScrollArea::both()
+        .auto_shrink([false, false])
         .show(ui, |ui| {
             let mut path = Vec::new();
             rows(ui, doc.nodes(), &mut path, selected, state, &mut event);

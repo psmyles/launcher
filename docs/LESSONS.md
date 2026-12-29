@@ -99,6 +99,11 @@ Things learned the hard way while building this, each with where it bit. Most ha
 - **L2.29** A flip-model swapchain in a window hidden behind others doesn't present, and
   `PrintWindow` then returns the last frame that did. A screenshot of a background window can be
   stale.
+- **L2.30** egui doesn't keep content inside the window by itself: a `Modal` or `Window` taller than
+  the window runs off both ends, text in `ui.horizontal` never wraps, a drop-down's menu grows past
+  the edge, and a right-hand panel with content too wide for it moves over its neighbour. Use
+  `ui/fit.rs` (`dialog`, `side_panel`, `choice`); `ui/small_windows.rs` draws every screen at its
+  least size with long names and paths, and `LAUNCHER_SHOTS=<folder>` saves pictures of them.
 - **L2.27** A program started detached inherits the console the launcher borrowed from its parent
   (`AttachConsole`): a console program then waits on that console's input or prints into the
   launching terminal. Start it with `CREATE_NEW_CONSOLE` (`platform/child.rs`).

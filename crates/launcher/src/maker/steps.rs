@@ -4,7 +4,7 @@
 //! picker; a card is clicked to select it and dragged onto a gap to move it (N20: no free
 //! placement, no wires, no zoom; it scrolls like a page).
 
-use egui::{Color32, RichText, Sense, Ui};
+use egui::{AtomExt, Color32, RichText, Sense, Ui};
 use launcher_core::config::tool_edit::StepAt;
 
 use crate::ui::form::number_text;
@@ -215,7 +215,8 @@ fn check_line(ui: &mut Ui, c: &Card, selected: bool, events: &mut Vec<StepsEvent
             selected,
             (
                 RichText::new("✔").color(ex.success),
-                c.name.as_str(),
+                // Wraps when it's long (the mark doesn't).
+                RichText::new(&c.name).atom_shrink(true),
                 egui::Atom::grow(),
             ),
         )

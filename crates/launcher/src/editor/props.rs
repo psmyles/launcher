@@ -152,7 +152,7 @@ fn field(
     let merge = Some(key.merge(path));
     let id = ui.id().with(key.merge(path));
     let mut out: Option<Result<String, String>> = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut name = RichText::new(p.name).strong();
         if p.required {
             name = name.color(ui.visuals().hyperlink_color);
@@ -183,7 +183,7 @@ fn field(
                 out = Some(write(cx, path, &key, Some(repr_for(p.ty, &current, lua))));
             }
         }
-        if entry.is_some() && !p.required && ui.small_button("✕").on_hover_text("Remove").clicked()
+        if entry.is_some() && !p.required && ui.small_button("×").on_hover_text("Remove").clicked()
         {
             out = Some(write(cx, path, &key, None));
         }
@@ -260,7 +260,7 @@ fn field(
         }
         Ty::ControlRef | Ty::ActionRef | Ty::BagRef | Ty::RunRef => {
             let ids = refs(cx.config, p.ty);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let mut t = current.clone();
                 if ui
                     .add(
@@ -316,6 +316,9 @@ fn bag(ui: &mut Ui, cx: &PropsCx, path: &NodePath, n: &KdlNode) -> Option<Result
     let mut out = None;
     ui.label(RichText::new("Fields").strong());
     let kids = n.children().map(|c| c.nodes()).unwrap_or(&[]);
+    // The two fields share what's beside the ×.
+    let room = (ui.available_width() - 40.0).clamp(140.0, 360.0);
+    let (key_w, value_w) = (room * 0.4, room * 0.6);
     egui::Grid::new(("bag", path))
         .num_columns(3)
         .show(ui, |ui| {
@@ -324,7 +327,7 @@ fn bag(ui: &mut Ui, cx: &PropsCx, path: &NodePath, n: &KdlNode) -> Option<Result
                 p.push(i);
                 let mut key = k.name().value().to_string();
                 if ui
-                    .add(egui::TextEdit::singleline(&mut key).desired_width(140.0))
+                    .add(egui::TextEdit::singleline(&mut key).desired_width(key_w))
                     .changed()
                     && !key.trim().is_empty()
                 {
@@ -341,7 +344,7 @@ fn bag(ui: &mut Ui, cx: &PropsCx, path: &NodePath, n: &KdlNode) -> Option<Result
                     .map(|e| value_text(e).0)
                     .unwrap_or_default();
                 if ui
-                    .add(egui::TextEdit::singleline(&mut value).desired_width(220.0))
+                    .add(egui::TextEdit::singleline(&mut value).desired_width(value_w))
                     .changed()
                 {
                     out = Some(edit::set_arg(cx.text, &p, 0, Some(Repr::Str(&value))).map(
@@ -352,7 +355,7 @@ fn bag(ui: &mut Ui, cx: &PropsCx, path: &NodePath, n: &KdlNode) -> Option<Result
                     ));
                 }
                 if ui
-                    .small_button("✕")
+                    .small_button("×")
                     .on_hover_text("Remove this field")
                     .clicked()
                 {
@@ -443,7 +446,7 @@ pub fn show(ui: &mut Ui, cx: &PropsCx, path: &NodePath) -> Option<Result<Change,
                                 },
                             ));
                         }
-                        if ui.small_button("✕").clicked() {
+                        if ui.small_button("×").clicked() {
                             remove = Some(i);
                         }
                     });

@@ -32,12 +32,15 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::app::AppEvent;
 use crate::ui::form::{FormCx, FormEvent, FormUi};
-use crate::ui::theme;
+use crate::ui::{fit, theme};
 use bottom::{DryRun, Tab};
 use outline::{OutlineEvent, OutlineState};
 
 /// Undo keeps this many texts.
 const UNDO: usize = 200;
+/// The least the outline, the preview and the properties get.
+const LEAST: [f32; 3] = [180.0, 180.0, 240.0];
+
 /// Lint and the preview wait this long after the last edit.
 const SETTLE: Duration = Duration::from_millis(300);
 /// Edits to one field this close together are one undo step.
@@ -74,6 +77,9 @@ pub struct Editor {
     env: BTreeMap<String, String>,
     /// The window's event loop (none in tests: no preview thread, no dry run).
     proxy: Option<EventLoopProxy<AppEvent>>,
+    /// How wide the panels at the sides are, where the window has the room.
+    outline_width: f32,
+    props_width: f32,
     // The preview.
     form: Option<Form>,
     live: Live,
@@ -127,6 +133,8 @@ impl Editor {
             token,
             env,
             proxy,
+            outline_width: 300.0,
+            props_width: 380.0,
             form: None,
             live: Live::default(),
             eval: None,
@@ -478,44 +486,56 @@ impl Editor {
                             self.done = true;
                         }
                     }
-                    if let Some(m) = &self.message {
-                        ui.label(RichText::new(m).color(ui.visuals().error_fg_color));
-                    }
                 });
             });
+            // On lines of its own: it can be long, and would run over the buttons.
+            if let Some(m) = &self.message {
+                ui.label(RichText::new(m).color(ui.visuals().error_fg_color));
+            }
         });
 
         let problems = self.problems();
         egui::Panel::bottom("editor-bottom")
             .resizable(true)
             .default_size(200.0)
-            .min_size(80.0)
+            .size_range(80.0..=(ui.available_height() * 0.6).max(80.0))
             .show(ui, |ui| self.bottom_ui(ui, &problems));
 
-        let mut outline_event = None;
-        egui::Panel::left("editor-outline")
-            .resizable(true)
-            .default_size(300.0)
-            .min_size(180.0)
-            .max_size(340.0)
-            .show(ui, |ui| {
-                outline_event = outline::show(
+        // Each side gives way to the preview between them, down to a share of a small window.
+        let [least_outline, least_preview, least_props] = LEAST;
+        let all = ui.available_width();
+        let most = (all - self.props_width - least_preview).max(all * 0.3);
+        let outline_event = fit::side_panel(
+            ui,
+            fit::Side::Left,
+            "editor-outline",
+            &mut self.outline_width,
+            (least_outline, most.min(340.0)),
+            None,
+            |ui| {
+                outline::show(
                     ui,
                     self.doc.as_ref(),
                     self.selected.as_ref(),
                     &mut self.outline,
-                );
-            });
+                )
+            },
+        );
         if let Some(e) = outline_event {
             self.on_outline(e);
         }
 
         let mut change = None;
-        egui::Panel::right("editor-props")
-            .resizable(true)
-            .default_size(380.0)
-            .min_size(240.0)
-            .show(ui, |ui| {
+        let most = ui.available_width() - least_preview;
+        let mut width = self.props_width;
+        fit::side_panel(
+            ui,
+            fit::Side::Right,
+            "editor-props",
+            &mut width,
+            (least_props, most),
+            None,
+            |ui| {
                 let (Some(doc), Some(path)) = (&self.doc, &self.selected) else {
                     ui.label(
                         RichText::new(
@@ -545,7 +565,9 @@ impl Editor {
                     names: &names,
                 };
                 change = props::show(ui, &cx, path);
-            });
+            },
+        );
+        self.props_width = width;
         match change {
             Some(Ok(c)) => self.apply(c.text, c.merge),
             Some(Err(e)) => self.message = Some(e),
@@ -748,18 +770,19 @@ impl Editor {
             ),
         };
         let mut chosen = None;
-        egui::Modal::new(egui::Id::new("editor-question")).show(ui.ctx(), |ui| {
-            ui.set_max_width(420.0);
-            ui.label(text);
-            theme::gap(ui);
-            ui.horizontal(|ui| {
+        fit::dialog(
+            ui.ctx(),
+            "editor-question",
+            420.0,
+            |ui| ui.label(text),
+            |ui| {
                 for (i, b) in buttons.iter().enumerate() {
                     if ui.button(*b).clicked() {
                         chosen = Some(i);
                     }
                 }
-            });
-        });
+            },
+        );
         let Some(i) = chosen else { return };
         match self.asking.take() {
             Some(Asking::Leave) => match i {

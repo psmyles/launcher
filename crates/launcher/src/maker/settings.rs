@@ -15,7 +15,7 @@ use launcher_core::config::Val;
 
 use super::steps::app_mark;
 use crate::ui::form::number_text;
-use crate::ui::theme;
+use crate::ui::{fit, theme};
 
 /// The controls' numbers (as the editor's window shows them), by id.
 pub type Numbers = std::collections::HashMap<String, usize>;
@@ -288,8 +288,23 @@ pub fn step(
             ui.horizontal_wrapped(|ui| {
                 ui.label(&r.label);
                 ui.label(RichText::new("Put it into").weak());
+                // Below the words where it doesn't fit beside them, and never wider than the
+                // column.
+                let style = egui::TextStyle::Button;
+                let words = shown
+                    .clone()
+                    .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+                    .size()
+                    .x;
+                let s = ui.spacing();
+                let wide = (words + s.icon_spacing + s.icon_width + 2.0 * s.button_padding.x)
+                    .max(s.combo_width);
+                if ui.available_size_before_wrap().x < wide {
+                    ui.end_row();
+                }
                 egui::ComboBox::from_id_salt(("put", at.before, at.index, &r.id))
                     .selected_text(shown)
+                    .truncate()
                     .show_ui(ui, |ui| {
                         if ui.selectable_label(now.is_none(), "Nowhere").clicked() && now.is_some()
                         {
@@ -315,7 +330,7 @@ pub fn step(
                             let mut parts = control_words(ui, numbers, id, label);
                             parts.push(RichText::new(kind_name(word)).weak());
                             let text = rich_line(ui, parts);
-                            if ui.selectable_label(on, text).clicked() && !on {
+                            if fit::choice(ui, on, text).clicked() && !on {
                                 edits.push(Edit::SetPut(
                                     at.clone(),
                                     r.id.clone(),
@@ -443,19 +458,32 @@ fn setting(ui: &mut Ui, here: &Here, s: &SettingDef, edits: &mut Vec<Edit>) {
         None => Source::Typed,
     };
     let can_use = !matches!(s.kind, SettingKind::List | SettingKind::Table);
-    ui.horizontal(|ui| {
-        let l = ui.label(RichText::new(&s.label).strong());
-        if let Some(h) = &s.help {
-            l.on_hover_text(h);
-        }
-        if needed {
-            ui.label(RichText::new("needed").small().weak());
-        }
+    // Use… first, from the right: a long label wraps beside it, not under it.
+    let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let from_right = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(line, from_right, |ui| {
         if can_use {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                use_menu(ui, here, s, &source, edits);
-            });
+            use_menu(ui, here, s, &source, edits);
         }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let mut label = egui::text::LayoutJob::default();
+            let style = ui.style().clone();
+            let (font, align) = (egui::FontSelection::Default, egui::Align::Center);
+            RichText::new(&s.label)
+                .strong()
+                .append_to(&mut label, &style, font, align);
+            if needed {
+                let font = egui::FontSelection::Default;
+                RichText::new("  needed")
+                    .small()
+                    .weak()
+                    .append_to(&mut label, &style, font, align);
+            }
+            let l = ui.add(egui::Label::new(label).wrap());
+            if let Some(h) = &s.help {
+                l.on_hover_text(h);
+            }
+        });
     });
     match &source {
         Source::Typed => value_field(ui, here, s, &value, edits),
@@ -569,101 +597,107 @@ fn use_menu(ui: &mut Ui, here: &Here, s: &SettingDef, source: &Source, edits: &m
     } = *here;
     ui.menu_button("Use…", |ui| {
         ui.set_min_width(240.0);
-        if ui
-            .add(egui::Button::selectable(
-                matches!(source, Source::Typed),
-                "Set it here",
-            ))
-            .on_hover_text("Its own value, the same every time")
-            .clicked()
-        {
-            if !matches!(source, Source::Typed) {
-                edits.push(Edit::StepProp(at.clone(), s.id.clone(), None));
-            }
-            ui.close();
-        }
-        ui.separator();
-        ui.label(RichText::new("What people chose in").weak());
-        // Only controls it can take: a folder setting, a folder; a .json file, a file control
-        // for .json files.
-        let fitting: Vec<_> = controls
-            .iter()
-            .filter(|(id, word, _)| {
-                s.takes(
-                    word,
-                    &tool_edit::control_extensions(here.doc, id),
-                    &tool_edit::control_options(here.doc, id),
-                )
-            })
-            .collect();
-        if fitting.is_empty() {
-            let kind = kind_name(new_control_word(s));
-            let none = if s.kind == SettingKind::File && !s.extensions.is_empty() {
-                format!(
-                    "No {kind} for {} files in the window yet.",
-                    launcher_core::paths::extension_words(&s.extensions)
-                )
-            } else {
-                format!("No {kind} in the window yet.")
-            };
-            ui.label(RichText::new(none).small().weak());
-        }
-        for (id, word, label) in fitting {
-            let on = matches!(source, Source::Control(c) if c == id);
-            let mut parts = control_words(ui, here.numbers, id, label);
-            parts.push(RichText::new(kind_name(word)).weak());
-            let text = rich_line(ui, parts);
-            if ui.add(egui::Button::selectable(on, text)).clicked() {
-                if !on {
-                    edits.push(Edit::StepProp(
-                        at.clone(),
-                        s.id.clone(),
-                        Some(KdlValue::String(format!("{{{id}}}"))),
-                    ));
+        // A tool with many controls and steps: the menu scrolls rather than leave the window.
+        let most = ui.ctx().content_rect().height() * 0.7;
+        egui::ScrollArea::vertical()
+            .max_height(most)
+            .show(ui, |ui| {
+                if ui
+                    .add(egui::Button::selectable(
+                        matches!(source, Source::Typed),
+                        "Set it here",
+                    ))
+                    .on_hover_text("Its own value, the same every time")
+                    .clicked()
+                {
+                    if !matches!(source, Source::Typed) {
+                        edits.push(Edit::StepProp(at.clone(), s.id.clone(), None));
+                    }
+                    ui.close();
                 }
-                ui.close();
-            }
-        }
-        let new = format!("+ A new {} for this", kind_name(new_control_word(s)));
-        if ui.button(new).clicked() {
-            edits.push(Edit::Ask(at.clone(), s.id.clone()));
-            ui.close();
-        }
-        ui.separator();
-        ui.label(RichText::new("What an earlier step found").weak());
-        // Only what it can take: a folder setting, not a count.
-        let fitting: Vec<(usize, &Found)> = found
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| s.takes_result(f.kind))
-            .collect();
-        if found.is_empty() {
-            ui.label(
-                RichText::new("No earlier step gives anything back.")
-                    .small()
-                    .weak(),
-            );
-        } else if fitting.is_empty() {
-            ui.label(
-                RichText::new(format!("No earlier step gives back {}.", s.needs()))
-                    .small()
-                    .weak(),
-            );
-        }
-        for (i, f) in fitting {
-            let on = matches!(source, Source::Found(k) if *k == i);
-            let text = format!("{} \u{203a} {}", f.step_name, f.label);
-            if ui.add(egui::Button::selectable(on, text)).clicked() {
-                if !on {
-                    edits.push(Edit::StepProp(
-                        at.clone(),
-                        s.id.clone(),
-                        Some(KdlValue::String(format!("{{{}.{}}}", f.step, f.result))),
-                    ));
+                ui.separator();
+                ui.label(RichText::new("What people chose in").weak());
+                // Only controls it can take: a folder setting, a folder; a .json file, a file control
+                // for .json files.
+                let fitting: Vec<_> = controls
+                    .iter()
+                    .filter(|(id, word, _)| {
+                        s.takes(
+                            word,
+                            &tool_edit::control_extensions(here.doc, id),
+                            &tool_edit::control_options(here.doc, id),
+                        )
+                    })
+                    .collect();
+                if fitting.is_empty() {
+                    let kind = kind_name(new_control_word(s));
+                    let none = if s.kind == SettingKind::File && !s.extensions.is_empty() {
+                        format!(
+                            "No {kind} for {} files in the window yet.",
+                            launcher_core::paths::extension_words(&s.extensions)
+                        )
+                    } else {
+                        format!("No {kind} in the window yet.")
+                    };
+                    ui.label(RichText::new(none).small().weak());
                 }
-                ui.close();
-            }
-        }
+                for (id, word, label) in fitting {
+                    let on = matches!(source, Source::Control(c) if c == id);
+                    let mut parts = control_words(ui, here.numbers, id, label);
+                    parts.push(RichText::new(kind_name(word)).weak());
+                    let text = rich_line(ui, parts);
+                    if fit::choice(ui, on, text).clicked() {
+                        if !on {
+                            edits.push(Edit::StepProp(
+                                at.clone(),
+                                s.id.clone(),
+                                Some(KdlValue::String(format!("{{{id}}}"))),
+                            ));
+                        }
+                        ui.close();
+                    }
+                }
+                let new = format!("+ A new {} for this", kind_name(new_control_word(s)));
+                if ui.button(new).clicked() {
+                    edits.push(Edit::Ask(at.clone(), s.id.clone()));
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(RichText::new("What an earlier step found").weak());
+                // Only what it can take: a folder setting, not a count.
+                let fitting: Vec<(usize, &Found)> = found
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| s.takes_result(f.kind))
+                    .collect();
+                if found.is_empty() {
+                    ui.label(
+                        RichText::new("No earlier step gives anything back.")
+                            .small()
+                            .weak(),
+                    );
+                } else if fitting.is_empty() {
+                    ui.label(
+                        RichText::new(format!("No earlier step gives back {}.", s.needs()))
+                            .small()
+                            .weak(),
+                    );
+                }
+                for (i, f) in fitting {
+                    let on = matches!(source, Source::Found(k) if *k == i);
+                    let text = format!("{} \u{203a} {}", f.step_name, f.label);
+                    if fit::choice(ui, on, text).clicked() {
+                        if !on {
+                            edits.push(Edit::StepProp(
+                                at.clone(),
+                                s.id.clone(),
+                                Some(KdlValue::String(format!("{{{}.{}}}", f.step, f.result))),
+                            ));
+                        }
+                        ui.close();
+                    }
+                }
+            });
     });
 }
 
@@ -704,6 +738,7 @@ fn value_field(
                 ListAnswer::Items(items) => {
                     egui::ComboBox::from_id_salt(key("list-choice"))
                         .width(ui.available_width())
+                        .truncate()
                         .selected_text(if now.is_empty() {
                             RichText::new("Choose one…").weak()
                         } else {
@@ -714,7 +749,7 @@ fn value_field(
                                 ui.label(RichText::new("The list is empty.").weak());
                             }
                             for o in &items {
-                                if ui.selectable_label(&now == o, o).clicked() && &now != o {
+                                if fit::choice(ui, &now == o, o).clicked() && &now != o {
                                     edits.push(Edit::StepProp(
                                         at.clone(),
                                         s.id.clone(),
@@ -761,7 +796,7 @@ fn value_field(
                 })
                 .show_ui(ui, |ui| {
                     for o in &s.options {
-                        if ui.selectable_label(&now == o, o).clicked() && &now != o {
+                        if fit::choice(ui, &now == o, o).clicked() && &now != o {
                             edits.push(Edit::StepProp(
                                 at.clone(),
                                 s.id.clone(),
@@ -1063,6 +1098,7 @@ pub fn control(
             let now = prop("starts").map(|v| text_of(&v)).unwrap_or_default();
             egui::ComboBox::from_id_salt(("control-starts", id))
                 .width(ui.available_width())
+                .truncate()
                 .selected_text(if now.is_empty() {
                     RichText::new("The first one").weak()
                 } else {
@@ -1077,7 +1113,7 @@ pub fn control(
                         edits.push(Edit::ControlProp(id.into(), "starts".into(), None));
                     }
                     for o in tool_edit::control_options(doc, id) {
-                        if ui.selectable_label(now == o, &o).clicked() && now != o {
+                        if fit::choice(ui, now == o, &o).clicked() && now != o {
                             edits.push(Edit::ControlProp(
                                 id.into(),
                                 "starts".into(),
@@ -1317,19 +1353,18 @@ fn choices(ui: &mut Ui, n: &KdlNode, id: &str, edits: &mut Vec<Edit>) {
     let mut changed = false;
     let mut remove = None;
     for (i, o) in options.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::TextEdit::singleline(o)
-                        .id_salt(("option", id, i))
-                        .desired_width(180.0),
-                )
-                .changed()
-            {
-                changed = true;
-            }
+        // From the right, so the field takes what Remove leaves it.
+        let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let from_right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(line, from_right, |ui| {
             if ui.button("Remove").clicked() {
                 remove = Some(i);
+            }
+            let field = egui::TextEdit::singleline(o)
+                .id_salt(("option", id, i))
+                .desired_width(f32::INFINITY);
+            if ui.add(field).changed() {
+                changed = true;
             }
         });
     }
